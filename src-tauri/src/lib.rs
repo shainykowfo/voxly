@@ -213,7 +213,7 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     let key = core.key();
     if key.is_empty() {
         drop(phase);
-        flash_error(app, "Нет ключа Groq — меню Voxly в трее");
+        flash_error(app, "No Groq key — open the Voxly tray menu");
         return;
     }
     let fg = winutil::foreground();
@@ -222,7 +222,7 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     if let Err(e) = core.recorder.start(if mic.is_empty() { None } else { Some(mic) }) {
         log::log(&format!("mic error: {e}"));
         drop(phase);
-        flash_error(app, &format!("Микрофон: {e}"));
+        flash_error(app, &format!("Microphone: {e}"));
         return;
     }
     log::log(&format!("mic open {} ms, app {}", t.elapsed().as_millis(), fg.exe));
@@ -286,7 +286,7 @@ fn finish(app: &AppHandle, core: &CoreRef) {
     if rec.peak_rms < 0.004 {
         *phase = Phase::Idle;
         drop(phase);
-        flash_error(app, "Тишина — микрофон не слышит");
+        flash_error(app, "Silence — the microphone hears nothing");
         return;
     }
     *phase = Phase::Processing;
@@ -318,8 +318,8 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
     // Повтор, чтобы запись не терялась: сеть моргнула — ещё раз; лимит — запасная модель (у неё свой лимит).
     let mut res = groq::transcribe(&core.http, &key, wav.clone(), &s.language, &prompt, &s.stt_model).await;
     if let Err(e) = &res {
-        let backup = if !e.starts_with("Лимит") { s.stt_model.as_str() } else if s.stt_model == "whisper-large-v3" { "whisper-large-v3-turbo" } else { "whisper-large-v3" };
-        if !e.starts_with("Неверный") {
+        let backup = if !e.starts_with("Groq rate limit") { s.stt_model.as_str() } else if s.stt_model == "whisper-large-v3" { "whisper-large-v3-turbo" } else { "whisper-large-v3" };
+        if !e.starts_with("Invalid") {
             log::log(&format!("stt retry ({backup}) after: {e}"));
             res = groq::transcribe(&core.http, &key, wav, &s.language, &prompt, backup).await;
         }
@@ -331,7 +331,7 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
     let t_stt = t0.elapsed().as_millis();
     if text::is_hallucination(&raw) {
         *core.phase.lock().unwrap() = Phase::Idle;
-        flash_error(app, "Не расслышал — попробуй ещё раз");
+        flash_error(app, "Didn't catch that — try again");
         return;
     }
     item.raw = raw.clone();
@@ -367,8 +367,8 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
     *core.phase.lock().unwrap() = Phase::Idle;
     match pasted {
         Ok(true) => flash(app, "done", "", 650, false),
-        Ok(false) => flash(app, "info", "Скопировано — Ctrl+V, чтобы вставить", 2200, false),
-        Err(e) => flash_error(app, &format!("Буфер обмена: {e}")),
+        Ok(false) => flash(app, "info", "Copied — press Ctrl+V to paste", 2200, false),
+        Err(e) => flash_error(app, &format!("Clipboard: {e}")),
     }
 
     item.latency_ms = t0.elapsed().as_millis() as u64;
@@ -419,9 +419,9 @@ fn run_controller(app: AppHandle, core: CoreRef, rx: std::sync::mpsc::Receiver<h
 
 fn hotkey_label(s: &str) -> &'static str {
     match s {
-        "right_ctrl" => "правый Ctrl",
+        "right_ctrl" => "Right Ctrl",
         "ctrl_win" => "Ctrl + Win",
-        _ => "правый Alt",
+        _ => "Right Alt",
     }
 }
 
@@ -431,19 +431,19 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
     let hk = hotkey_label(&s.hotkey);
 
     let title = MenuItem::with_id(app, "title", format!("Voxly · {hk}"), false, None::<&str>)?;
-    let how = MenuItem::with_id(app, "how", "Нажми — говори — нажми ещё раз", false, None::<&str>)?;
-    let copy = MenuItem::with_id(app, "copy", "Скопировать последний текст", true, None::<&str>)?;
-    let mut mic_items = vec![("".to_string(), CheckMenuItem::with_id(app, "mic:", "По умолчанию (Windows)", true, s.microphone.is_empty(), None::<&str>)?)];
+    let how = MenuItem::with_id(app, "how", "Press — speak — press again", false, None::<&str>)?;
+    let copy = MenuItem::with_id(app, "copy", "Copy last text", true, None::<&str>)?;
+    let mut mic_items = vec![("".to_string(), CheckMenuItem::with_id(app, "mic:", "Default (Windows)", true, s.microphone.is_empty(), None::<&str>)?)];
     for (i, name) in audio::list_inputs().into_iter().enumerate() {
         let on = s.microphone == name;
         mic_items.push((name.clone(), CheckMenuItem::with_id(app, format!("mic:{i}"), &name, true, on, None::<&str>)?));
     }
     let mic_refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = mic_items.iter().map(|(_, m)| m as &dyn tauri::menu::IsMenuItem<Wry>).collect();
-    let mics = Submenu::with_items(app, "Микрофон", true, &mic_refs)?;
-    let sounds = CheckMenuItem::with_id(app, "sounds", "Звук начала и конца", true, s.sounds, None::<&str>)?;
-    let auto = CheckMenuItem::with_id(app, "autostart", "Запускать при входе в Windows", true, winutil::autostart_enabled(), None::<&str>)?;
-    let key = MenuItem::with_id(app, "key", if core.key().is_empty() { "Вставить ключ Groq из буфера" } else { "Заменить ключ Groq из буфера" }, true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
+    let mics = Submenu::with_items(app, "Microphone", true, &mic_refs)?;
+    let sounds = CheckMenuItem::with_id(app, "sounds", "Start and stop sounds", true, s.sounds, None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, "autostart", "Start with Windows", true, winutil::autostart_enabled(), None::<&str>)?;
+    let key = MenuItem::with_id(app, "key", if core.key().is_empty() { "Paste Groq key from clipboard" } else { "Replace Groq key from clipboard" }, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
     let menu = Menu::with_items(app, &[&title, &how, &sep()?, &copy, &mics, &sounds, &auto, &key, &sep()?, &quit])?;
     *core.mics.lock().unwrap() = mic_items;
@@ -451,7 +451,7 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
     let core = core.clone();
     TrayIconBuilder::with_id("tray")
         .icon(app.default_window_icon().unwrap().clone())
-        .tooltip(format!("Voxly — {hk}: нажми и говори"))
+        .tooltip(format!("Voxly — {hk}: press and speak"))
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, e| {
@@ -463,16 +463,16 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
                     match last {
                         Some(t) => {
                             let _ = winutil::copy_text(&t);
-                            flash(app, "info", "Скопировано", 1400, false);
+                            flash(app, "info", "Copied", 1400, false);
                         }
-                        None => flash(app, "info", "Пока нечего копировать", 1600, false),
+                        None => flash(app, "info", "Nothing to copy yet", 1600, false),
                     }
                 }
                 "sounds" => core.update_settings(|s| s.sounds = !s.sounds),
                 "autostart" => {
                     let on = !winutil::autostart_enabled();
                     if let Err(e) = winutil::set_autostart(on) {
-                        flash_error(app, &format!("Автозапуск: {e}"));
+                        flash_error(app, &format!("Autostart: {e}"));
                     }
                     core.update_settings(|s| s.autostart = on);
                 }
@@ -481,9 +481,9 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
                     let k = clip.trim().to_string();
                     if k.starts_with("gsk_") && k.len() > 30 && !k.contains(char::is_whitespace) {
                         core.update_settings(|s| s.groq_key = k);
-                        flash(app, "info", "Ключ Groq сохранён", 1800, false);
+                        flash(app, "info", "Groq key saved", 1800, false);
                     } else {
-                        flash_error(app, "В буфере нет ключа Groq (gsk_…)");
+                        flash_error(app, "No Groq key (gsk_…) in the clipboard");
                     }
                 }
                 _ if id.starts_with("mic:") => {
@@ -508,7 +508,7 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            flash(app, "info", "Voxly уже работает — он в трее", 2200, false);
+            flash(app, "info", "Voxly is already running — see the tray", 2200, false);
         }))
         .setup(|app| {
             let dir = app.path().app_data_dir().expect("app data dir");
@@ -546,7 +546,7 @@ pub fn run() {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(900));
                     let hk = hotkey_label(&core.settings.lock().unwrap().hotkey);
-                    flash(&app, "info", &format!("Voxly в трее · {hk}"), 2400, false);
+                    flash(&app, "info", &format!("Voxly is in the tray · {hk}"), 2400, false);
                 });
             }
             Ok(())

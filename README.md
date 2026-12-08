@@ -6,7 +6,7 @@ Push-to-talk dictation for Windows. Press a key, speak, and the text is typed in
 
 Speech is transcribed by Whisper through the [Groq API](https://console.groq.com), with an optional LLM pass that cleans up punctuation and filler words.
 
-> The interface (tray menu and overlay hints) is currently in Russian. Dictation itself works in any language Whisper supports.
+Dictation works in any language Whisper supports.
 
 ## Screenshots
 
@@ -61,7 +61,7 @@ npm test
 ## Setup
 
 1. Create a key at <https://console.groq.com/keys>.
-2. Copy it, then click the tray icon and choose **«Вставить ключ Groq из буфера»** (paste the Groq key from the clipboard). Alternatively, set the `GROQ_API_KEY` environment variable.
+2. Copy it, then click the tray icon and choose **Paste Groq key from clipboard**. Alternatively, set the `GROQ_API_KEY` environment variable.
 3. Focus any text field and tap Right Alt.
 
 Voxly enables "start with Windows" on first launch. You can turn it off in the tray menu.

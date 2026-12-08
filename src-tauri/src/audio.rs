@@ -91,7 +91,7 @@ fn open_stream(name: Option<&str>) -> Result<(cpal::Stream, Arc<Mutex<Vec<f32>>>
             .or_else(|| host.default_input_device()),
         _ => host.default_input_device(),
     }
-    .ok_or("Нет микрофона")?;
+    .ok_or("No microphone found")?;
     let cfg = device.default_input_config().map_err(|e| e.to_string())?;
     let rate = cfg.sample_rate().0;
     let ch = cfg.channels() as usize;
@@ -149,7 +149,7 @@ fn open_stream(name: Option<&str>) -> Result<(cpal::Stream, Arc<Mutex<Vec<f32>>>
                 None,
             )
         }
-        f => return Err(format!("Формат {f:?} не поддержан")),
+        f => return Err(format!("Sample format {f:?} is not supported")),
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;

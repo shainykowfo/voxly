@@ -125,7 +125,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
             let val = wide(&format!("\"{}\" --autostart", exe.display()));
             let r = RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, val.as_ptr() as _, (val.len() * 2) as u32);
             if r != 0 {
-                return Err(format!("реестр: код {r}"));
+                return Err(format!("registry: code {r}"));
             }
         } else {
             RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr());
