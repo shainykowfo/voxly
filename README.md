@@ -2,6 +2,8 @@
 
 # Voxly
 
+**You need a free [Groq API key](https://console.groq.com/keys). Voxly does not transcribe without it.**
+
 Push-to-talk dictation for Windows. Press a key, speak, and the text is typed into whatever app has focus. Voxly lives in the system tray and has no main window.
 
 Speech is transcribed by Whisper through the [Groq API](https://console.groq.com), with an optional LLM pass that cleans up punctuation and filler words.
@@ -29,7 +31,7 @@ To use:
 
 - Windows 10 or 11 with WebView2
 - A microphone and an internet connection
-- A Groq API key
+- A free Groq API key
 
 To build:
 
@@ -60,7 +62,7 @@ npm test
 
 ## Setup
 
-1. Create a key at <https://console.groq.com/keys>.
+1. Create a free key at <https://console.groq.com/keys>.
 2. Copy it, then click the tray icon and choose **Paste Groq key from clipboard**. Alternatively, set the `GROQ_API_KEY` environment variable.
 3. Focus any text field and tap Right Alt.
 
@@ -82,7 +84,7 @@ Voxly enables "start with Windows" on first launch. You can turn it off in the t
 ## Privacy and security
 
 - Recorded audio and the transcript are sent to Groq. The cleanup request also includes the name of the focused program.
-- The API key is stored **in plain text** in `settings.json`.
+- The API key is stored in Windows Credential Manager (`io.github.shainykowfo.voxly/groq`). A key left in `settings.json` by an older version is moved there on start. Other programs running under your Windows account can still read it.
 - The last 30 results are kept locally in `history.json`.
 - `voxly.log` does not contain dictated text.
 - Voxly uses a low-level keyboard hook to detect the hotkey. Antivirus software may flag unsigned builds.

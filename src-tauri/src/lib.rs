@@ -1,5 +1,6 @@
 //! Voxly — диктовка из трея. Правый Alt: тап — слушаю без рук, ещё тап — вставляю; удержание — рация; Esc — отмена.
 mod audio;
+mod credential;
 mod groq;
 mod hook;
 mod log;
@@ -28,6 +29,8 @@ const MAX_SECS: u64 = 600;
 pub struct Settings {
     pub hotkey: String,
     pub language: String,
+    /// Only read from older settings.json files; the key lives in Windows Credential Manager.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub groq_key: String,
     pub stt_model: String,
     pub llm_model: String,
@@ -111,7 +114,10 @@ impl Core {
         }
     }
     fn key(&self) -> String {
-        let k = self.settings.lock().unwrap().groq_key.trim().to_string();
+        let mut k = self.settings.lock().unwrap().groq_key.trim().to_string();
+        if k.is_empty() {
+            k = credential::read(credential::TARGET).unwrap_or_default();
+        }
         if k.is_empty() {
             std::env::var("GROQ_API_KEY").unwrap_or_default()
         } else {
@@ -480,8 +486,13 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
                     let clip = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
                     let k = clip.trim().to_string();
                     if k.starts_with("gsk_") && k.len() > 30 && !k.contains(char::is_whitespace) {
-                        core.update_settings(|s| s.groq_key = k);
-                        flash(app, "info", "Groq key saved", 1800, false);
+                        match credential::write(credential::TARGET, &k) {
+                            Ok(()) => {
+                                core.update_settings(|s| s.groq_key.clear());
+                                flash(app, "info", "Groq key saved", 1800, false);
+                            }
+                            Err(e) => flash_error(app, &format!("Could not save the key: {e}")),
+                        }
                     } else {
                         flash_error(app, "No Groq key (gsk_…) in the clipboard");
                     }
@@ -504,6 +515,18 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
 
 // ---------------- запуск ----------------
 
+/// Moves a plain-text key from settings.json into Credential Manager. On failure it stays where it was.
+fn migrate_key(s: &mut Settings) {
+    let k = s.groq_key.trim();
+    if k.is_empty() {
+        return;
+    }
+    match credential::write(credential::TARGET, k) {
+        Ok(()) => s.groq_key.clear(),
+        Err(e) => log::log(&format!("key migration: {e}")),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -512,7 +535,8 @@ pub fn run() {
         }))
         .setup(|app| {
             let dir = app.path().app_data_dir().expect("app data dir");
-            let settings: Settings = Core::load(&dir, "settings.json");
+            let mut settings: Settings = Core::load(&dir, "settings.json");
+            migrate_key(&mut settings);
             hook::MODE.store(hook::mode_from_str(&settings.hotkey), Ordering::Relaxed);
             if let Err(e) = winutil::set_autostart(settings.autostart) {
                 log::log(&format!("autostart: {e}"));
@@ -566,6 +590,8 @@ mod tests {
         let old: super::Settings = serde_json::from_str(r#"{"hotkey":"right_alt","groq_key":"gsk_x","commands_enabled":true}"#).unwrap();
         assert_eq!(old.groq_key, "gsk_x");
         assert!(old.autostart);
+        // an empty key is never written back to disk
+        assert!(!serde_json::to_string(&s).unwrap().contains("groq_key"));
     }
 }
 
