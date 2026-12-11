@@ -19,8 +19,8 @@ use text::Category;
 
 /// Короче этого нажатие — «тап»: запись продолжается без удержания.
 const TAP_MS: u128 = 600;
-/// Предел одной записи.
-const MAX_SECS: u64 = 600;
+/// Предел одной записи: 5 минут.
+const MAX_SECS: u64 = 300;
 
 // ---------------- данные ----------------
 
@@ -95,6 +95,11 @@ struct Core {
     recorder: audio::Recorder,
     http: reqwest::Client,
     mics: Mutex<Vec<(String, CheckMenuItem<Wry>)>>,
+    /// Пункты меню с галочкой (язык, горячая клавиша): id → пункт.
+    ui: Mutex<Vec<(String, CheckMenuItem<Wry>)>>,
+    title: Mutex<Option<MenuItem<Wry>>>,
+    /// Растёт при отмене обработки: `process` бросает запрос, если число изменилось.
+    cancel: AtomicU64,
 }
 
 type CoreRef = Arc<Core>;
@@ -138,6 +143,14 @@ impl Core {
     }
     fn sounds(&self) -> bool {
         self.settings.lock().unwrap().sounds
+    }
+    /// Оставить галочку только на одном пункте группы (`lang:`, `hk:`).
+    fn set_ui_checked(&self, prefix: &str, id: &str) {
+        for (mid, item) in self.ui.lock().unwrap().iter() {
+            if mid.starts_with(prefix) {
+                let _ = item.set_checked(mid == id);
+            }
+        }
     }
 }
 
@@ -233,6 +246,7 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     }
     log::log(&format!("mic open {} ms, app {}", t.elapsed().as_millis(), fg.exe));
     *phase = Phase::Recording;
+    hook::ACTIVE.store(true, Ordering::Relaxed);
     hook::RECORDING.store(true, Ordering::Relaxed);
     hook::LATCHED.store(false, Ordering::Relaxed);
     *core.session.lock().unwrap() = Some(Session { pressed: Instant::now(), latched: false, fg });
@@ -254,6 +268,7 @@ fn latch(app: &AppHandle, core: &CoreRef) {
 
 fn stop_recording(core: &CoreRef) -> (Option<audio::Recorded>, Option<Session>) {
     let rec = core.recorder.stop();
+    hook::ACTIVE.store(false, Ordering::Relaxed);
     hook::RECORDING.store(false, Ordering::Relaxed);
     hook::LATCHED.store(false, Ordering::Relaxed);
     (rec, core.session.lock().unwrap().take())
@@ -268,6 +283,35 @@ fn cancel(app: &AppHandle, core: &CoreRef) {
     *phase = Phase::Idle;
     drop(phase);
     overlay(app, "hidden", "", core.sounds());
+}
+
+/// Esc во время обработки: бросаем запрос к Groq, запись остаётся в last.wav.
+fn cancel_processing(app: &AppHandle, core: &CoreRef) {
+    let mut phase = core.phase.lock().unwrap();
+    if *phase != Phase::Processing {
+        return;
+    }
+    core.cancel.fetch_add(1, Ordering::Relaxed);
+    *phase = Phase::Idle;
+    hook::ACTIVE.store(false, Ordering::Relaxed);
+    drop(phase);
+    flash(app, "info", "Cancelled — kept for retry", 2000, false);
+}
+
+/// Завершить обработку. Если её уже отменили и началась новая запись — не трогаем.
+fn end_processing(core: &Core) {
+    let mut phase = core.phase.lock().unwrap();
+    if *phase == Phase::Processing {
+        *phase = Phase::Idle;
+        hook::ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Ждём отмены, пока поколение не изменилось. `select!` бросает запрос к Groq.
+async fn wait_cancel(core: &Core, gen: u64) {
+    while core.cancel.load(Ordering::Relaxed) == gen {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 fn finish(app: &AppHandle, core: &CoreRef) {
@@ -295,19 +339,33 @@ fn finish(app: &AppHandle, core: &CoreRef) {
         flash_error(app, "Silence — the microphone hears nothing");
         return;
     }
-    *phase = Phase::Processing;
-    drop(phase);
-    overlay(app, "proc", "", core.sounds());
     let wav = audio::to_wav(audio::trim_silence(&rec.samples, rec.peak_rms));
+    // Запись остаётся на диске: ошибка сети или Esc во время обработки не теряют диктовку.
+    let _ = std::fs::write(core.dir.join("last.wav"), &wav);
+    drop(phase);
+    start_process(app, core, wav, rec.duration_ms, sess.fg);
+}
+
+fn start_process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground) {
+    {
+        let mut phase = core.phase.lock().unwrap();
+        if *phase != Phase::Idle {
+            return;
+        }
+        *phase = Phase::Processing;
+    }
+    hook::ACTIVE.store(true, Ordering::Relaxed);
+    overlay(app, "proc", "", core.sounds());
     let (app2, core2) = (app.clone(), core.clone());
     tauri::async_runtime::spawn(async move {
-        process(&app2, &core2, wav, rec.duration_ms, sess.fg).await;
+        process(&app2, &core2, wav, duration_ms, fg).await;
     });
 }
 
 /// Whisper → (при необходимости) чистка → вставка в активное поле.
 async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground) {
     let t0 = Instant::now();
+    let gen = core.cancel.load(Ordering::Relaxed);
     let s = core.settings.lock().unwrap().clone();
     let key = core.key();
     let mut item = HistoryItem { id: chrono::Utc::now().timestamp_millis() as u64, ts: chrono::Local::now().timestamp_millis(), app: fg.exe.clone(), duration_ms, ..Default::default() };
@@ -316,19 +374,28 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
         item.status = "error".into();
         item.error = e.clone();
         core.push_history(item.clone());
-        *core.phase.lock().unwrap() = Phase::Idle;
+        end_processing(core);
         flash_error(app, &e);
     };
 
     let prompt = groq::stt_prompt(&vocab);
     // Повтор, чтобы запись не терялась: сеть моргнула — ещё раз; лимит — запасная модель (у неё свой лимит).
-    let mut res = groq::transcribe(&core.http, &key, wav.clone(), &s.language, &prompt, &s.stt_model).await;
+    let mut res = tokio::select! {
+        r = groq::transcribe(&core.http, &key, wav.clone(), &s.language, &prompt, &s.stt_model) => r,
+        _ = wait_cancel(core, gen) => return,
+    };
     if let Err(e) = &res {
         let backup = if !e.starts_with("Groq rate limit") { s.stt_model.as_str() } else if s.stt_model == "whisper-large-v3" { "whisper-large-v3-turbo" } else { "whisper-large-v3" };
         if !e.starts_with("Invalid") {
             log::log(&format!("stt retry ({backup}) after: {e}"));
-            res = groq::transcribe(&core.http, &key, wav, &s.language, &prompt, backup).await;
+            res = tokio::select! {
+                r = groq::transcribe(&core.http, &key, wav, &s.language, &prompt, backup) => r,
+                _ = wait_cancel(core, gen) => return,
+            };
         }
+    }
+    if core.cancel.load(Ordering::Relaxed) != gen {
+        return;
     }
     let raw = match res {
         Ok(r) => r,
@@ -336,7 +403,7 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
     };
     let t_stt = t0.elapsed().as_millis();
     if text::is_hallucination(&raw) {
-        *core.phase.lock().unwrap() = Phase::Idle;
+        end_processing(core);
         flash_error(app, "Didn't catch that — try again");
         return;
     }
@@ -350,30 +417,38 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
     };
     let llm = s.ai_cleanup && text::needs_cleanup(&raw);
     let out = if llm {
-        match groq::cleanup(&core.http, &key, &s.llm_model, &raw, style, "", &vocab, &fg.exe).await {
-            Ok(t) if !t.is_empty() && text::cleanup_is_safe(&raw, &t) => t,
-            Ok(t) => {
+        let cleaned = tokio::select! {
+            r = groq::cleanup(&core.http, &key, &s.llm_model, &raw, style, "", &vocab, &fg.exe) => Some(r),
+            _ = wait_cancel(core, gen) => None,
+        };
+        match cleaned {
+            None => return,
+            Some(Ok(t)) if !t.is_empty() && text::cleanup_is_safe(&raw, &t) => t,
+            Some(Ok(t)) => {
                 log::log(&format!("cleanup rejected: {} -> {} words", text::count_words(&raw), text::count_words(&t)));
                 text::tidy(&raw, cat)
             }
-            _ => text::tidy(&raw, cat),
+            Some(Err(_)) => text::tidy(&raw, cat),
         }
     } else {
         text::tidy(&raw, cat)
     };
 
     let o = out.clone();
+    let (expect, exe, elevated) = (fg.hwnd, fg.exe.clone(), fg.elevated);
     let pasted = tauri::async_runtime::spawn_blocking(move || {
         hook::wait_modifiers_released(800);
-        winutil::paste_text(&o)
+        winutil::paste_text(&o, expect, &exe, elevated)
     })
     .await
     .map_err(|e| e.to_string())
     .and_then(|r| r);
-    *core.phase.lock().unwrap() = Phase::Idle;
+    end_processing(core);
     match pasted {
-        Ok(true) => flash(app, "done", "", 650, false),
-        Ok(false) => flash(app, "info", "Copied — press Ctrl+V to paste", 2200, false),
+        Ok(winutil::Paste::Done) => flash(app, "done", "", 650, false),
+        Ok(winutil::Paste::NoTarget) => flash(app, "info", "Copied — press Ctrl+V to paste", 2200, false),
+        Ok(winutil::Paste::WindowChanged) => flash(app, "info", "Another window is in focus — copied", 2800, false),
+        Ok(winutil::Paste::Elevated) => flash(app, "info", "Admin window — copied, press Ctrl+V", 3000, false),
         Err(e) => flash_error(app, &format!("Clipboard: {e}")),
     }
 
@@ -406,6 +481,7 @@ fn run_controller(app: AppHandle, core: CoreRef, rx: std::sync::mpsc::Receiver<h
                 // AltGr+клавиша (@, €, {) — это набор символа, а не диктовка
                 (OtherKey, Phase::Recording) if !latched => cancel(&app, &core),
                 (Cancel, Phase::Recording) => cancel(&app, &core),
+                (Cancel, Phase::Processing) => cancel_processing(&app, &core),
                 (Enter, Phase::Recording) => finish(&app, &core),
                 _ => {}
             }
@@ -439,6 +515,24 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
     let title = MenuItem::with_id(app, "title", format!("Voxly · {hk}"), false, None::<&str>)?;
     let how = MenuItem::with_id(app, "how", "Press — speak — press again", false, None::<&str>)?;
     let copy = MenuItem::with_id(app, "copy", "Copy last text", true, None::<&str>)?;
+    let retry = MenuItem::with_id(app, "retry", "Retry last recording", true, None::<&str>)?;
+    let cleanup = CheckMenuItem::with_id(app, "cleanup", "AI cleanup", true, s.ai_cleanup, None::<&str>)?;
+    let lang_items = [("lang:auto", "Auto"), ("lang:en", "English"), ("lang:ru", "Русский"), ("lang:de", "Deutsch")]
+        .iter()
+        .map(|(id, name)| {
+            CheckMenuItem::with_id(app, *id, *name, true, s.language == id.trim_start_matches("lang:"), None::<&str>)
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let lang_refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = lang_items.iter().map(|m| m as &dyn tauri::menu::IsMenuItem<Wry>).collect();
+    let languages = Submenu::with_items(app, "Language", true, &lang_refs)?;
+    let hk_items = [("hk:right_alt", "Right Alt"), ("hk:right_ctrl", "Right Ctrl"), ("hk:ctrl_win", "Ctrl + Win")]
+        .iter()
+        .map(|(id, name)| {
+            CheckMenuItem::with_id(app, *id, *name, true, s.hotkey == id.trim_start_matches("hk:"), None::<&str>)
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let hk_refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = hk_items.iter().map(|m| m as &dyn tauri::menu::IsMenuItem<Wry>).collect();
+    let hotkeys = Submenu::with_items(app, "Hotkey", true, &hk_refs)?;
     let mut mic_items = vec![("".to_string(), CheckMenuItem::with_id(app, "mic:", "Default (Windows)", true, s.microphone.is_empty(), None::<&str>)?)];
     for (i, name) in audio::list_inputs().into_iter().enumerate() {
         let on = s.microphone == name;
@@ -451,8 +545,13 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
     let key = MenuItem::with_id(app, "key", if core.key().is_empty() { "Paste Groq key from clipboard" } else { "Replace Groq key from clipboard" }, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
-    let menu = Menu::with_items(app, &[&title, &how, &sep()?, &copy, &mics, &sounds, &auto, &key, &sep()?, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&title, &how, &sep()?, &copy, &retry, &sep()?, &languages, &cleanup, &sep()?, &mics, &sounds, &auto, &hotkeys, &key, &sep()?, &quit],
+    )?;
     *core.mics.lock().unwrap() = mic_items;
+    *core.ui.lock().unwrap() = lang_items.iter().chain(hk_items.iter()).map(|m| (m.id().as_ref().to_string(), m.clone())).collect();
+    *core.title.lock().unwrap() = Some(title.clone());
 
     let core = core.clone();
     TrayIconBuilder::with_id("tray")
@@ -473,6 +572,34 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
                         }
                         None => flash(app, "info", "Nothing to copy yet", 1600, false),
                     }
+                }
+                "cleanup" => {
+                    let on = !core.settings.lock().unwrap().ai_cleanup;
+                    core.update_settings(|s| s.ai_cleanup = on);
+                    flash(app, "info", if on { "AI cleanup: on" } else { "AI cleanup: off" }, 1400, false);
+                }
+                "retry" => match std::fs::read(core.dir.join("last.wav")) {
+                    Ok(wav) => {
+                        let duration_ms = (wav.len().saturating_sub(44) as u64 * 1000) / 32000;
+                        start_process(app, &core, wav, duration_ms, winutil::foreground());
+                    }
+                    Err(_) => flash(app, "info", "No recording to retry yet", 1600, false),
+                },
+                _ if id.starts_with("lang:") => {
+                    let lang = id.trim_start_matches("lang:").to_string();
+                    core.update_settings(|s| s.language = lang);
+                    core.set_ui_checked("lang:", id);
+                    flash(app, "info", &format!("Language: {}", id.trim_start_matches("lang:")), 1400, false);
+                }
+                _ if id.starts_with("hk:") => {
+                    let hk = id.trim_start_matches("hk:").to_string();
+                    hook::MODE.store(hook::mode_from_str(&hk), Ordering::Relaxed);
+                    core.update_settings(|s| s.hotkey = hk.clone());
+                    core.set_ui_checked("hk:", id);
+                    if let Some(t) = core.title.lock().unwrap().as_ref() {
+                        let _ = t.set_text(format!("Voxly · {}", hotkey_label(&hk)));
+                    }
+                    flash(app, "info", &format!("Hotkey: {}", hotkey_label(&hk)), 1400, false);
                 }
                 "sounds" => core.update_settings(|s| s.sounds = !s.sounds),
                 "autostart" => {
@@ -550,6 +677,9 @@ pub fn run() {
                 recorder: audio::Recorder::new(),
                 http: groq::client(),
                 mics: Mutex::new(vec![]),
+                ui: Mutex::new(vec![]),
+                title: Mutex::new(None),
+                cancel: AtomicU64::new(0),
             });
             core.save("settings.json", &*core.settings.lock().unwrap());
             app.manage(core.clone());

@@ -6,8 +6,35 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Debug, Clone, Default)]
 pub struct Foreground {
+    pub hwnd: isize,
     pub exe: String,
     pub title: String,
+    /// Процесс окна не открывается для чтения — обычно это окно с правами администратора.
+    pub elevated: bool,
+}
+
+/// Имя exe окна. Второе значение — процесс защищён (вероятно, запущен от администратора).
+fn window_exe(hwnd: HWND) -> (String, bool) {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return (String::new(), false);
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return (String::new(), true);
+        }
+        let mut pbuf = [0u16; 1024];
+        let mut size = pbuf.len() as u32;
+        let mut exe = String::new();
+        if QueryFullProcessImageNameW(h, 0, pbuf.as_mut_ptr(), &mut size) != 0 {
+            let full = String::from_utf16_lossy(&pbuf[..size as usize]);
+            exe = full.rsplit('\\').next().unwrap_or("").to_string();
+        }
+        CloseHandle(h);
+        (exe, false)
+    }
 }
 
 pub fn foreground() -> Foreground {
@@ -19,20 +46,8 @@ pub fn foreground() -> Foreground {
         let mut buf = [0u16; 512];
         let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
         let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        let mut exe = String::new();
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if !h.is_null() {
-            let mut pbuf = [0u16; 1024];
-            let mut size = pbuf.len() as u32;
-            if QueryFullProcessImageNameW(h, 0, pbuf.as_mut_ptr(), &mut size) != 0 {
-                let full = String::from_utf16_lossy(&pbuf[..size as usize]);
-                exe = full.rsplit('\\').next().unwrap_or("").to_string();
-            }
-            CloseHandle(h);
-        }
-        Foreground { exe, title }
+        let (exe, elevated) = window_exe(hwnd);
+        Foreground { hwnd: hwnd as isize, exe, title, elevated }
     }
 }
 
@@ -50,31 +65,50 @@ pub fn send_ctrl_v() {
     }
 }
 
-/// Есть ли куда вставлять: нет окна, рабочий стол или панель задач — некуда.
-pub fn has_paste_target() -> bool {
+/// Некуда вставлять: нет окна, рабочий стол или панель задач.
+fn is_desktop(hwnd: HWND) -> bool {
     unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
-            return false;
-        }
         let mut buf = [0u16; 64];
         let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
         let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-        !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paste {
+    Done,
+    NoTarget,
+    /// Фокус ушёл в другое приложение — не вставляем, текст остаётся в буфере.
+    WindowChanged,
+    /// Окно с правами администратора: SendInput туда не проходит.
+    Elevated,
+}
+
 /// Текст всегда остаётся в буфере обмена (можно вставить ещё раз вручную).
-/// Ctrl+V жмём, только если есть куда; возвращает true, если вставили.
-pub fn paste_text(text: &str) -> Result<bool, String> {
+/// Ctrl+V жмём, только если фокус там же, где начиналась диктовка.
+pub fn paste_text(text: &str, expected: isize, expected_exe: &str, elevated: bool) -> Result<Paste, String> {
     let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     cb.set_text(text.to_string()).map_err(|e| e.to_string())?;
-    if !has_paste_target() {
-        return Ok(false);
+    if elevated {
+        return Ok(Paste::Elevated);
+    }
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() || is_desktop(hwnd) {
+        return Ok(Paste::NoTarget);
+    }
+    if expected != 0 && hwnd as isize != expected {
+        let (exe, protected) = window_exe(hwnd);
+        if protected {
+            return Ok(Paste::Elevated);
+        }
+        if !exe.is_empty() && !expected_exe.is_empty() && !exe.eq_ignore_ascii_case(expected_exe) {
+            return Ok(Paste::WindowChanged);
+        }
     }
     std::thread::sleep(std::time::Duration::from_millis(25));
     send_ctrl_v();
-    Ok(true)
+    Ok(Paste::Done)
 }
 
 pub fn copy_text(text: &str) -> Result<(), String> {

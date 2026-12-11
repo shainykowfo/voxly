@@ -25,6 +25,8 @@ pub const MODE_RIGHT_CTRL: u8 = 2;
 pub static MODE: AtomicU8 = AtomicU8::new(MODE_RIGHT_ALT);
 /// Контроллер выставляет, пока идёт запись (перехват Esc/Enter).
 pub static RECORDING: AtomicBool = AtomicBool::new(false);
+/// Идёт запись или обработка: Esc отменяет и то, и другое.
+pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Запись «без рук»: Enter тоже завершает.
 pub static LATCHED: AtomicBool = AtomicBool::new(false);
 
@@ -105,7 +107,7 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                     if !k.engaged && combo(mode, &k) {
                         k.engaged = true;
                         send(HotEvent::Down);
-                    } else if vk == VK_ESCAPE && recording {
+                    } else if vk == VK_ESCAPE && ACTIVE.load(Ordering::Relaxed) {
                         send(HotEvent::Cancel);
                         swallow = true;
                     } else if vk == VK_RETURN && recording && LATCHED.load(Ordering::Relaxed) {
@@ -152,7 +154,7 @@ pub fn start(tx: Sender<HotEvent>) {
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 if msg.message == WM_TIMER && msg.hwnd.is_null() {
-                    if !RECORDING.load(Ordering::Relaxed) && !LATCHED.load(Ordering::Relaxed) {
+                    if !ACTIVE.load(Ordering::Relaxed) && !LATCHED.load(Ordering::Relaxed) {
                         let fresh = SetWindowsHookExW(WH_KEYBOARD_LL, Some(proc), hmod, 0);
                         if !fresh.is_null() {
                             UnhookWindowsHookEx(hook);

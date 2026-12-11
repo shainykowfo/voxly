@@ -88,27 +88,97 @@ const MESSY: &[&str] = &[
     "um", "uh", "like", "i mean", "sorry", "no wait", "actually", "äh", "ähm", "also",
 ];
 
-/// Нужна ли LLM-чистка. Короткая фраза без паразитов, которую Whisper уже расставил, идёт сразу — экономит 0,3–0,6 с.
+fn has_filler(n: &str) -> bool {
+    let padded = format!(" {n} ");
+    MESSY.iter().any(|m| padded.contains(&format!(" {m} ")))
+}
+
+/// Соседний повтор слова: «это это», «the the».
+fn has_repeat(n: &str) -> bool {
+    let w: Vec<&str> = n.split_whitespace().collect();
+    w.windows(2).any(|p| p[0] == p[1] && p[0].len() > 1)
+}
+
+/// Нужна ли LLM-чистка. Короткая фраза без паразитов и длинный текст с нормальной
+/// пунктуацией идут сразу: экономит 0,5–2 с и не даёт модели портить готовый текст.
 pub fn needs_cleanup(raw: &str) -> bool {
     let n = normalize_phrase(raw);
     let words = count_words(raw);
-    if words > 8 {
+    if has_filler(&n) || has_repeat(&n) {
         return true;
     }
-    let padded = format!(" {n} ");
-    if MESSY.iter().any(|m| padded.contains(&format!(" {m} "))) {
-        return true;
+    let marks = raw.matches(['.', ',', '!', '?', ';', ':', '—']).count();
+    if words > 8 {
+        // Whisper сам расставил знаки и текст чистый — модель только замедлит вставку
+        return marks < 2 || !raw.trim_end().ends_with(['.', '!', '?', '…', '»', '"', ')']);
     }
     // Whisper не расставил знаки на фразе из нескольких слов
-    words >= 4 && !raw.contains(['.', ',', '!', '?'])
+    words >= 4 && marks == 0
 }
 
-/// Быстрый путь: заглавная буква, а в мессенджерах — без точки в конце одной фразы.
-/// Чистка не должна менять смысл: если пропало больше четверти слов или вопрос стал утверждением — не доверяем ей.
+/// Слова в нижнем регистре без знаков — для сравнения «что выбросила чистка».
+fn tokens(s: &str) -> Vec<String> {
+    s.split_whitespace()
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn negations(s: &str) -> usize {
+    const NEG: &[&str] = &["не", "ни", "not", "never"];
+    tokens(s).iter().filter(|w| NEG.contains(&w.as_str())).count()
+}
+
+/// Слова, удаление которых не меняет смысл.
+const FILLER_TOKENS: &[&str] = &[
+    "э", "ээ", "эм", "ну", "типа", "короче", "как", "бы", "то", "есть", "в", "смысле", "ой", "блин",
+    "um", "uh", "like", "i", "mean", "sorry", "actually", "also", "нет", "no", "wait", "точнее", "вернее",
+    "просто", "вот",
+];
+
+/// Оговорка: по ней чистка вправе выбросить осмысленные слова, которые говорящий отменил.
+fn has_correction(raw: &str) -> bool {
+    let t = raw.to_lowercase();
+    const MARK: &[&str] = &["точнее", "вернее", "i mean", "no wait", "sorry", "в смысле", "то есть"];
+    MARK.iter().any(|m| t.contains(m)) || t.contains("нет,") || t.contains(", нет") || t.contains("no,") || t.contains(", no")
+}
+
+/// Какие слова исходника чистка выбросила, если порядок остальных сохранён.
+fn dropped(raw: &str, clean: &str) -> Option<Vec<String>> {
+    let (r, c) = (tokens(raw), tokens(clean));
+    if c.is_empty() || c.len() > r.len() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    for w in &r {
+        if i < c.len() && c[i] == *w {
+            i += 1;
+        } else {
+            out.push(w.clone());
+        }
+    }
+    if i == c.len() {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Чистка не должна менять смысл. Она вправе только выбросить слова: паразиты,
+/// повторы или отменённую оговорку. Иначе — не больше четверти слов, без потери
+/// отрицания и вопроса.
 pub fn cleanup_is_safe(raw: &str, clean: &str) -> bool {
     let (r, c) = (count_words(raw), count_words(clean));
     let q = |s: &str| s.matches('?').count();
-    c * 4 >= r * 3 && q(clean) >= q(raw)
+    if r == 0 || c == 0 || q(clean) < q(raw) || negations(clean) < negations(raw) {
+        return false;
+    }
+    match dropped(raw, clean) {
+        Some(d) if d.iter().all(|w| FILLER_TOKENS.contains(&w.as_str())) => true,
+        Some(_) => has_correction(raw),
+        None => c * 4 >= r * 3,
+    }
 }
 
 pub fn tidy(raw: &str, cat: Category) -> String {
@@ -160,9 +230,30 @@ mod tests {
         assert!(needs_cleanup("ну давай завтра"));
         assert!(needs_cleanup("в понедельник нет точнее во вторник"));
         assert!(needs_cleanup("откроем новый чат и скажи ему"));
-        assert!(needs_cleanup("Сегодня был долгий созвон, обсудили план, сроки, задачи и следующий шаг."));
+        // длинный текст с пунктуацией и без паразитов идёт без модели
+        assert!(!needs_cleanup("Сегодня был долгий созвон, обсудили план, сроки, задачи и следующий шаг."));
+        assert!(needs_cleanup("Сегодня был созвон ну обсудили план, сроки, задачи и следующий шаг."));
+        assert!(needs_cleanup("это это надо переделать, потом проверить и отправить"));
         assert_eq!(tidy("привет, как дела.", Category::Chat), "Привет, как дела");
         assert_eq!(tidy("ок. всё.", Category::Chat), "Ок. всё.");
         assert_eq!(tidy("напиши письмо.", Category::Other), "Напиши письмо.");
+    }
+
+    #[test]
+    fn cleanup_guard() {
+        // самоисправление: короткий результат — не потеря смысла
+        assert!(cleanup_is_safe("в понедельник, нет точнее во вторник", "Во вторник."));
+        // удалены только паразиты
+        assert!(cleanup_is_safe("ну привет как дела", "Привет, как дела?"));
+        // выброшенное отрицание меняет смысл
+        assert!(!cleanup_is_safe("я не хочу туда идти", "Я хочу туда идти."));
+        assert!(!cleanup_is_safe("I do not want it", "I want it."));
+        // вопрос нельзя превратить в утверждение
+        assert!(!cleanup_is_safe("это точно сработает, как думаешь?", "Это точно сработает."));
+        // модель добавила то, чего не было
+        assert!(!cleanup_is_safe("сегодня мы обсудили план и сроки проекта полностью", "Обсудили план, сроки и задачи."));
+        // слово-паразит не даёт права выбрасывать смысл
+        assert!(!cleanup_is_safe("I actually need the report on Friday, send it today", "Send it today."));
+        assert!(!cleanup_is_safe("", "Что-то."));
     }
 }

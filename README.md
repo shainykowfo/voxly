@@ -20,10 +20,13 @@ Dictation works in any language Whisper supports.
 
 - **Right Alt**: tap to start and tap again to insert, or hold and release (walkie-talkie style)
 - `Esc` cancels; `Enter` finishes a hands-free recording
+- `Esc` also cancels processing: the request is dropped and the audio is kept for **Retry last recording**
 - A small overlay at the bottom of the screen that never steals focus
-- Optional AI cleanup, with a fallback to the raw transcript if the result drifts from what you said
+- Optional AI cleanup, with a fallback to the raw transcript if the result drifts from what you said. Self-corrections ("Monday, no wait, Tuesday") are applied. Clean text with normal punctuation skips the second request, so long dictation inserts faster
 - Tone follows the app you are typing into
-- Tray menu: copy the last result, pick a microphone, toggle sounds and start with Windows
+- The text always stays in the clipboard. If the focus moved to another program, or an admin window is in front, Voxly does not paste and says so
+- Tray menu: copy or retry the last result, language, AI cleanup, hotkey, microphone, sounds and start with Windows. Changes apply at once, no restart
+- The last recording is kept in `last.wav` until the next one
 
 ## Requirements
 
@@ -72,6 +75,10 @@ Voxly enables "start with Windows" on first launch. You can turn it off in the t
 
 `%APPDATA%\io.github.shainykowfo.voxly\settings.json`
 
+Language, AI cleanup and the hotkey are also in the tray menu and take effect immediately. The other fields are read on start.
+
+One recording can be up to 5 minutes.
+
 | Field | Meaning |
 | --- | --- |
 | `hotkey` | `right_alt` (default), `right_ctrl` or `ctrl_win` |
@@ -86,6 +93,7 @@ Voxly enables "start with Windows" on first launch. You can turn it off in the t
 - Recorded audio and the transcript are sent to Groq. The cleanup request also includes the name of the focused program.
 - The API key is stored in Windows Credential Manager (`io.github.shainykowfo.voxly/groq`). A key left in `settings.json` by an older version is moved there on start. Other programs running under your Windows account can still read it.
 - The last 30 results are kept locally in `history.json`.
+- The last recording is kept in `last.wav` in the same folder so you can retry it. It is replaced by the next recording.
 - `voxly.log` does not contain dictated text.
 - Voxly uses a low-level keyboard hook to detect the hotkey. Antivirus software may flag unsigned builds.
 
