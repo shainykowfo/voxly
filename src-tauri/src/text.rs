@@ -129,18 +129,17 @@ fn negations(s: &str) -> usize {
     tokens(s).iter().filter(|w| NEG.contains(&w.as_str())).count()
 }
 
-/// Слова, удаление которых не меняет смысл.
+/// Настоящие хезитации: только их удаление заведомо не меняет смысл.
+/// Слова вроде «like», «нет», «wait» сюда не входят — ими чистка может выбросить смысл.
 const FILLER_TOKENS: &[&str] = &[
-    "э", "ээ", "эм", "ну", "типа", "короче", "как", "бы", "то", "есть", "в", "смысле", "ой", "блин",
-    "um", "uh", "like", "i", "mean", "sorry", "actually", "also", "нет", "no", "wait", "точнее", "вернее",
-    "просто", "вот",
+    "э", "ээ", "эээ", "эм", "мм", "ммм", "hmm", "um", "uh", "umm", "erm", "äh", "ähm", "ну", "типа", "короче", "ой", "блин",
 ];
 
 /// Оговорка: по ней чистка вправе выбросить осмысленные слова, которые говорящий отменил.
 fn has_correction(raw: &str) -> bool {
     let t = raw.to_lowercase();
     const MARK: &[&str] = &["точнее", "вернее", "i mean", "no wait", "sorry", "в смысле", "то есть"];
-    MARK.iter().any(|m| t.contains(m)) || t.contains("нет,") || t.contains(", нет") || t.contains("no,") || t.contains(", no")
+    MARK.iter().any(|m| t.contains(m))
 }
 
 /// Какие слова исходника чистка выбросила, если порядок остальных сохранён.
@@ -254,6 +253,9 @@ mod tests {
         assert!(!cleanup_is_safe("сегодня мы обсудили план и сроки проекта полностью", "Обсудили план, сроки и задачи."));
         // слово-паразит не даёт права выбрасывать смысл
         assert!(!cleanup_is_safe("I actually need the report on Friday, send it today", "Send it today."));
+        assert!(!cleanup_is_safe("I like this", "This."));
+        assert!(!cleanup_is_safe("нет, я пойду", "Я пойду."));
+        assert!(!cleanup_is_safe("wait for me", "For me."));
         assert!(!cleanup_is_safe("", "Что-то."));
     }
 }

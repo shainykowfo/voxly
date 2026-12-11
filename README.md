@@ -75,9 +75,9 @@ Voxly enables "start with Windows" on first launch. You can turn it off in the t
 
 `%APPDATA%\io.github.shainykowfo.voxly\settings.json`
 
-Language, AI cleanup and the hotkey are also in the tray menu and take effect immediately. The other fields are read on start.
+Language, AI cleanup and the hotkey are also in the tray menu and take effect immediately. The microphone, sounds and start with Windows are in the tray too; the other fields are read on start.
 
-One recording can be up to 5 minutes.
+One recording can be up to 10 minutes.
 
 | Field | Meaning |
 | --- | --- |

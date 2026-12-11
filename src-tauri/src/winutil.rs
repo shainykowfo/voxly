@@ -58,11 +58,10 @@ fn key(vk: u16, up: bool) -> INPUT {
     i
 }
 
-pub fn send_ctrl_v() {
+/// true — Windows приняла все нажатия. Ноль — ввод заблокирован (UIPI).
+pub fn send_ctrl_v() -> bool {
     let inputs = [key(VK_CONTROL, false), key(b'V' as u16, false), key(b'V' as u16, true), key(VK_CONTROL, true)];
-    unsafe {
-        SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
-    }
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) == inputs.len() as u32 }
 }
 
 /// Некуда вставлять: нет окна, рабочий стол или панель задач.
@@ -83,6 +82,8 @@ pub enum Paste {
     WindowChanged,
     /// Окно с правами администратора: SendInput туда не проходит.
     Elevated,
+    /// Windows отклонила нажатия: текст остался в буфере.
+    Blocked,
 }
 
 /// Текст всегда остаётся в буфере обмена (можно вставить ещё раз вручную).
@@ -107,7 +108,9 @@ pub fn paste_text(text: &str, expected: isize, expected_exe: &str, elevated: boo
         }
     }
     std::thread::sleep(std::time::Duration::from_millis(25));
-    send_ctrl_v();
+    if !send_ctrl_v() {
+        return Ok(Paste::Blocked);
+    }
     Ok(Paste::Done)
 }
 

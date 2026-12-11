@@ -19,8 +19,8 @@ use text::Category;
 
 /// Короче этого нажатие — «тап»: запись продолжается без удержания.
 const TAP_MS: u128 = 600;
-/// Предел одной записи: 5 минут.
-const MAX_SECS: u64 = 300;
+/// Предел одной записи.
+const MAX_SECS: u64 = 600;
 
 // ---------------- данные ----------------
 
@@ -347,25 +347,26 @@ fn finish(app: &AppHandle, core: &CoreRef) {
 }
 
 fn start_process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground) {
-    {
+    let gen = {
         let mut phase = core.phase.lock().unwrap();
         if *phase != Phase::Idle {
             return;
         }
         *phase = Phase::Processing;
-    }
+        // Поколение берём под замком: Esc после этой точки обязан отменить запрос.
+        core.cancel.load(Ordering::Relaxed)
+    };
     hook::ACTIVE.store(true, Ordering::Relaxed);
     overlay(app, "proc", "", core.sounds());
     let (app2, core2) = (app.clone(), core.clone());
     tauri::async_runtime::spawn(async move {
-        process(&app2, &core2, wav, duration_ms, fg).await;
+        process(&app2, &core2, wav, duration_ms, fg, gen).await;
     });
 }
 
 /// Whisper → (при необходимости) чистка → вставка в активное поле.
-async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground) {
+async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground, gen: u64) {
     let t0 = Instant::now();
-    let gen = core.cancel.load(Ordering::Relaxed);
     let s = core.settings.lock().unwrap().clone();
     let key = core.key();
     let mut item = HistoryItem { id: chrono::Utc::now().timestamp_millis() as u64, ts: chrono::Local::now().timestamp_millis(), app: fg.exe.clone(), duration_ms, ..Default::default() };
@@ -434,6 +435,9 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
         text::tidy(&raw, cat)
     };
 
+    if core.cancel.load(Ordering::Relaxed) != gen {
+        return;
+    }
     let o = out.clone();
     let (expect, exe, elevated) = (fg.hwnd, fg.exe.clone(), fg.elevated);
     let pasted = tauri::async_runtime::spawn_blocking(move || {
@@ -449,6 +453,7 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
         Ok(winutil::Paste::NoTarget) => flash(app, "info", "Copied — press Ctrl+V to paste", 2200, false),
         Ok(winutil::Paste::WindowChanged) => flash(app, "info", "Another window is in focus — copied", 2800, false),
         Ok(winutil::Paste::Elevated) => flash(app, "info", "Admin window — copied, press Ctrl+V", 3000, false),
+        Ok(winutil::Paste::Blocked) => flash(app, "info", "Paste blocked — copied, press Ctrl+V", 3000, false),
         Err(e) => flash_error(app, &format!("Clipboard: {e}")),
     }
 
@@ -581,7 +586,9 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
                 "retry" => match std::fs::read(core.dir.join("last.wav")) {
                     Ok(wav) => {
                         let duration_ms = (wav.len().saturating_sub(44) as u64 * 1000) / 32000;
-                        start_process(app, &core, wav, duration_ms, winutil::foreground());
+                        // Меню только что закрылось: его окно не должно стать целью. Вставляем в текущий фокус.
+                        let fg = winutil::Foreground { hwnd: 0, ..winutil::foreground() };
+                        start_process(app, &core, wav, duration_ms, fg);
                     }
                     Err(_) => flash(app, "info", "No recording to retry yet", 1600, false),
                 },
