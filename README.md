@@ -91,7 +91,7 @@ One recording can be up to 10 minutes.
 ## Privacy and security
 
 - Recorded audio and the transcript are sent to Groq. The cleanup request also includes the name of the focused program.
-- The API key is stored in Windows Credential Manager (`io.github.shainykowfo.voxly/groq`). A key left in `settings.json` by an older version is moved there on start. Other programs running under your Windows account can still read it.
+- The API key is stored in Windows Credential Manager (`io.github.shainykowfo.voxly/groq`). A key left in `settings.json` by an older version, including the `com.vlad.voxly` folder used before the rename, is moved there on start. Other programs running under your Windows account can still read it.
 - The last 30 results are kept locally in `history.json`.
 - The last recording is kept in `last.wav` in the same folder so you can retry it. It is replaced by the next recording.
 - `voxly.log` does not contain dictated text.

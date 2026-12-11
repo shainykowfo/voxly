@@ -661,6 +661,27 @@ fn migrate_key(s: &mut Settings) {
     }
 }
 
+/// Takes the key over from the settings.json of the pre-rename app. The field is removed from
+/// that file only after the key is safely stored; without the old folder nothing happens.
+fn import_old_key(old: &std::path::Path, target: &str) -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(old) else { return Ok(()) };
+    let mut json: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let key = json.get("groq_key").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string();
+    if key.is_empty() {
+        return Ok(());
+    }
+    credential::write(target, &key)?;
+    if credential::read(target).as_deref() != Some(key.as_str()) {
+        return Err("stored key does not match".into());
+    }
+    if let Some(o) = json.as_object_mut() {
+        o.remove("groq_key");
+    }
+    let tmp = old.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&json).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, old).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -671,6 +692,12 @@ pub fn run() {
             let dir = app.path().app_data_dir().expect("app data dir");
             let mut settings: Settings = Core::load(&dir, "settings.json");
             migrate_key(&mut settings);
+            if settings.groq_key.is_empty() && credential::read(credential::TARGET).is_none() {
+                let old = dir.with_file_name("com.vlad.voxly").join("settings.json");
+                if let Err(e) = import_old_key(&old, credential::TARGET) {
+                    log::log(&format!("old key import: {e}"));
+                }
+            }
             hook::MODE.store(hook::mode_from_str(&settings.hotkey), Ordering::Relaxed);
             if let Err(e) = winutil::set_autostart(settings.autostart) {
                 log::log(&format!("autostart: {e}"));
@@ -729,6 +756,29 @@ mod tests {
         assert!(old.autostart);
         // an empty key is never written back to disk
         assert!(!serde_json::to_string(&s).unwrap().contains("groq_key"));
+    }
+    #[test]
+    fn old_key_import() {
+        let dir = std::env::temp_dir().join("voxly-test-old-key");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, target) = (dir.join("settings.json"), "voxly-test/old-key");
+        // no old folder: nothing happens
+        super::import_old_key(&dir.join("missing").join("settings.json"), target).unwrap();
+        assert_eq!(crate::credential::read(target), None);
+        // a failed store leaves the old file untouched
+        let src = "\u{feff}{\"hotkey\":\"right_alt\",\"groq_key\":\"gsk_old\"}";
+        std::fs::write(&old, src).unwrap();
+        assert!(super::import_old_key(&old, "").is_err());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), src);
+        super::import_old_key(&old, target).unwrap();
+        assert_eq!(crate::credential::read(target).as_deref(), Some("gsk_old"));
+        let left = std::fs::read_to_string(&old).unwrap();
+        assert!(!left.contains("groq_key") && left.contains("right_alt"));
+        unsafe {
+            let name: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
+            windows_sys::Win32::Security::Credentials::CredDeleteW(name.as_ptr(), windows_sys::Win32::Security::Credentials::CRED_TYPE_GENERIC, 0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
