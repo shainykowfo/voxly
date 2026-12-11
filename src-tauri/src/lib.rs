@@ -320,10 +320,13 @@ fn finish(app: &AppHandle, core: &CoreRef) {
     let wav = audio::to_wav(audio::trim_silence(&rec.samples, rec.peak_rms));
     // Запись остаётся на диске: ошибка сети или Esc во время обработки не теряют диктовку.
     let _ = std::fs::write(core.dir.join("last.wav"), &wav);
+    // Recording -> Processing под тем же замком: запись не может потеряться между шагами.
+    *phase = Phase::Processing;
     drop(phase);
-    start_process(app, core, wav, rec.duration_ms, sess.fg);
+    spawn_process(app, core, wav, rec.duration_ms, sess.fg);
 }
 
+/// Запуск из трея (Retry): берём фазу Idle, иначе уже что-то идёт.
 fn start_process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground) {
     {
         let mut phase = core.phase.lock().unwrap();
@@ -332,6 +335,11 @@ fn start_process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
         }
         *phase = Phase::Processing;
     }
+    spawn_process(app, core, wav, duration_ms, fg);
+}
+
+/// Отправляет запись в обработку. Фаза уже переведена в Processing.
+fn spawn_process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground) {
     hook::ACTIVE.store(true, Ordering::Relaxed);
     overlay(app, "proc", "", core.sounds());
     let (app2, core2) = (app.clone(), core.clone());

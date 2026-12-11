@@ -1,6 +1,6 @@
 {
   "name": "voxly",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Push-to-talk voice dictation for Windows",
   "license": "MIT",
