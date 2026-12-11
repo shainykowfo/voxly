@@ -1,4 +1,4 @@
-//! Глобальный хук клавиатуры (WH_KEYBOARD_LL): клавиша диктовки, Esc (отмена) и Enter (готово) во время записи.
+//! Глобальный хук клавиатуры (WH_KEYBOARD_LL): клавиша диктовки, Esc (готово) и Enter (готово) во время записи.
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
@@ -25,7 +25,7 @@ pub const MODE_RIGHT_CTRL: u8 = 2;
 pub static MODE: AtomicU8 = AtomicU8::new(MODE_RIGHT_ALT);
 /// Контроллер выставляет, пока идёт запись (перехват Esc/Enter).
 pub static RECORDING: AtomicBool = AtomicBool::new(false);
-/// Идёт запись или обработка: Esc отменяет и то, и другое.
+/// Идёт запись или обработка: плашка занята, хук не переставляем.
 pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Запись «без рук»: Enter тоже завершает.
 pub static LATCHED: AtomicBool = AtomicBool::new(false);
@@ -42,8 +42,10 @@ struct Keys {
     rwin: bool,
     ralt: bool,
     engaged: bool,
+    /// Esc уже нажат: автоповтор не должен запускать вторую вставку.
+    esc: bool,
 }
-static KEYS: Mutex<Keys> = Mutex::new(Keys { lctrl: false, rctrl: false, lwin: false, rwin: false, ralt: false, engaged: false });
+static KEYS: Mutex<Keys> = Mutex::new(Keys { lctrl: false, rctrl: false, lwin: false, rwin: false, ralt: false, engaged: false, esc: false });
 
 pub fn mode_from_str(s: &str) -> u8 {
     match s {
@@ -107,15 +109,21 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                     if !k.engaged && combo(mode, &k) {
                         k.engaged = true;
                         send(HotEvent::Down);
-                    } else if vk == VK_ESCAPE && ACTIVE.load(Ordering::Relaxed) {
-                        send(HotEvent::Cancel);
-                        swallow = true;
+                    } else if vk == VK_ESCAPE && RECORDING.load(Ordering::Relaxed) {
+                        // Зажатый Esc повторяет WM_KEYDOWN: реагируем только на первый.
+                        if !k.esc {
+                            send(HotEvent::Cancel);
+                            swallow = true;
+                        }
+                        k.esc = true;
                     } else if vk == VK_RETURN && recording && LATCHED.load(Ordering::Relaxed) {
                         send(HotEvent::Enter);
                         swallow = true;
                     } else if k.engaged && !is_mod {
                         send(HotEvent::OtherKey);
                     }
+                } else if vk == VK_ESCAPE {
+                    k.esc = false;
                 } else if k.engaged && !combo(mode, &k) {
                     k.engaged = false;
                     mask = matches!(vk, VK_LWIN | VK_RWIN | VK_RMENU);

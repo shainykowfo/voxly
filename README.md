@@ -19,8 +19,7 @@ Dictation works in any language Whisper supports.
 ## Features
 
 - **Right Alt**: tap to start and tap again to insert, or hold and release (walkie-talkie style)
-- `Esc` cancels; `Enter` finishes a hands-free recording
-- `Esc` also cancels processing: the request is dropped and the audio is kept for **Retry last recording**
+- `Esc` or `Enter` finishes the recording: the text is inserted and stays in the clipboard
 - A small overlay at the bottom of the screen that never steals focus
 - Optional AI cleanup, with a fallback to the raw transcript if the result drifts from what you said. Self-corrections ("Monday, no wait, Tuesday") are applied. Clean text with normal punctuation skips the second request, so long dictation inserts faster
 - Tone follows the app you are typing into

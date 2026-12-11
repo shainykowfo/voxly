@@ -1,4 +1,4 @@
-//! Voxly — диктовка из трея. Правый Alt: тап — слушаю без рук, ещё тап — вставляю; удержание — рация; Esc — отмена.
+//! Voxly — диктовка из трея. Правый Alt: тап — слушаю без рук, ещё тап — вставляю; удержание — рация; Esc — вставить.
 mod audio;
 mod credential;
 mod groq;
@@ -98,8 +98,6 @@ struct Core {
     /// Пункты меню с галочкой (язык, горячая клавиша): id → пункт.
     ui: Mutex<Vec<(String, CheckMenuItem<Wry>)>>,
     title: Mutex<Option<MenuItem<Wry>>>,
-    /// Растёт при отмене обработки: `process` бросает запрос, если число изменилось.
-    cancel: AtomicU64,
 }
 
 type CoreRef = Arc<Core>;
@@ -285,32 +283,12 @@ fn cancel(app: &AppHandle, core: &CoreRef) {
     overlay(app, "hidden", "", core.sounds());
 }
 
-/// Esc во время обработки: бросаем запрос к Groq, запись остаётся в last.wav.
-fn cancel_processing(app: &AppHandle, core: &CoreRef) {
-    let mut phase = core.phase.lock().unwrap();
-    if *phase != Phase::Processing {
-        return;
-    }
-    core.cancel.fetch_add(1, Ordering::Relaxed);
-    *phase = Phase::Idle;
-    hook::ACTIVE.store(false, Ordering::Relaxed);
-    drop(phase);
-    flash(app, "info", "Cancelled — kept for retry", 2000, false);
-}
-
 /// Завершить обработку. Если её уже отменили и началась новая запись — не трогаем.
 fn end_processing(core: &Core) {
     let mut phase = core.phase.lock().unwrap();
     if *phase == Phase::Processing {
         *phase = Phase::Idle;
         hook::ACTIVE.store(false, Ordering::Relaxed);
-    }
-}
-
-/// Ждём отмены, пока поколение не изменилось. `select!` бросает запрос к Groq.
-async fn wait_cancel(core: &Core, gen: u64) {
-    while core.cancel.load(Ordering::Relaxed) == gen {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
 
@@ -347,25 +325,23 @@ fn finish(app: &AppHandle, core: &CoreRef) {
 }
 
 fn start_process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground) {
-    let gen = {
+    {
         let mut phase = core.phase.lock().unwrap();
         if *phase != Phase::Idle {
             return;
         }
         *phase = Phase::Processing;
-        // Поколение берём под замком: Esc после этой точки обязан отменить запрос.
-        core.cancel.load(Ordering::Relaxed)
-    };
+    }
     hook::ACTIVE.store(true, Ordering::Relaxed);
     overlay(app, "proc", "", core.sounds());
     let (app2, core2) = (app.clone(), core.clone());
     tauri::async_runtime::spawn(async move {
-        process(&app2, &core2, wav, duration_ms, fg, gen).await;
+        process(&app2, &core2, wav, duration_ms, fg).await;
     });
 }
 
 /// Whisper → (при необходимости) чистка → вставка в активное поле.
-async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground, gen: u64) {
+async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64, fg: winutil::Foreground) {
     let t0 = Instant::now();
     let s = core.settings.lock().unwrap().clone();
     let key = core.key();
@@ -381,22 +357,13 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
 
     let prompt = groq::stt_prompt(&vocab);
     // Повтор, чтобы запись не терялась: сеть моргнула — ещё раз; лимит — запасная модель (у неё свой лимит).
-    let mut res = tokio::select! {
-        r = groq::transcribe(&core.http, &key, wav.clone(), &s.language, &prompt, &s.stt_model) => r,
-        _ = wait_cancel(core, gen) => return,
-    };
+    let mut res = groq::transcribe(&core.http, &key, wav.clone(), &s.language, &prompt, &s.stt_model).await;
     if let Err(e) = &res {
         let backup = if !e.starts_with("Groq rate limit") { s.stt_model.as_str() } else if s.stt_model == "whisper-large-v3" { "whisper-large-v3-turbo" } else { "whisper-large-v3" };
         if !e.starts_with("Invalid") {
             log::log(&format!("stt retry ({backup}) after: {e}"));
-            res = tokio::select! {
-                r = groq::transcribe(&core.http, &key, wav, &s.language, &prompt, backup) => r,
-                _ = wait_cancel(core, gen) => return,
-            };
+            res = groq::transcribe(&core.http, &key, wav, &s.language, &prompt, backup).await;
         }
-    }
-    if core.cancel.load(Ordering::Relaxed) != gen {
-        return;
     }
     let raw = match res {
         Ok(r) => r,
@@ -418,26 +385,18 @@ async fn process(app: &AppHandle, core: &CoreRef, wav: Vec<u8>, duration_ms: u64
     };
     let llm = s.ai_cleanup && text::needs_cleanup(&raw);
     let out = if llm {
-        let cleaned = tokio::select! {
-            r = groq::cleanup(&core.http, &key, &s.llm_model, &raw, style, "", &vocab, &fg.exe) => Some(r),
-            _ = wait_cancel(core, gen) => None,
-        };
-        match cleaned {
-            None => return,
-            Some(Ok(t)) if !t.is_empty() && text::cleanup_is_safe(&raw, &t) => t,
-            Some(Ok(t)) => {
+        match groq::cleanup(&core.http, &key, &s.llm_model, &raw, style, "", &vocab, &fg.exe).await {
+            Ok(t) if !t.is_empty() && text::cleanup_is_safe(&raw, &t) => t,
+            Ok(t) => {
                 log::log(&format!("cleanup rejected: {} -> {} words", text::count_words(&raw), text::count_words(&t)));
                 text::tidy(&raw, cat)
             }
-            Some(Err(_)) => text::tidy(&raw, cat),
+            _ => text::tidy(&raw, cat),
         }
     } else {
         text::tidy(&raw, cat)
     };
 
-    if core.cancel.load(Ordering::Relaxed) != gen {
-        return;
-    }
     let o = out.clone();
     let (expect, exe, elevated) = (fg.hwnd, fg.exe.clone(), fg.elevated);
     let pasted = tauri::async_runtime::spawn_blocking(move || {
@@ -485,8 +444,8 @@ fn run_controller(app: AppHandle, core: CoreRef, rx: std::sync::mpsc::Receiver<h
                 }
                 // AltGr+клавиша (@, €, {) — это набор символа, а не диктовка
                 (OtherKey, Phase::Recording) if !latched => cancel(&app, &core),
-                (Cancel, Phase::Recording) => cancel(&app, &core),
-                (Cancel, Phase::Processing) => cancel_processing(&app, &core),
+                // Esc завершает запись: люди ждут текст, а не отмену. Второй Esc на обработке отменяет её.
+                (Cancel, Phase::Recording) => finish(&app, &core),
                 (Enter, Phase::Recording) => finish(&app, &core),
                 _ => {}
             }
@@ -713,7 +672,6 @@ pub fn run() {
                 mics: Mutex::new(vec![]),
                 ui: Mutex::new(vec![]),
                 title: Mutex::new(None),
-                cancel: AtomicU64::new(0),
             });
             core.save("settings.json", &*core.settings.lock().unwrap());
             app.manage(core.clone());
