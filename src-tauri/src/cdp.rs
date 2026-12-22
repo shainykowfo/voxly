@@ -91,8 +91,15 @@ pub fn version(port: u16) -> Result<Browser, String> {
     Ok(Browser { port, name })
 }
 
+/// macOS отказывает на закрытом порту сразу, поэтому проверяем все.
+#[cfg(not(windows))]
+fn listening_ports() -> Option<Vec<u16>> {
+    Some(PORTS.collect())
+}
+
 /// Порты, которые кто-то слушает на этом ПК (IPv4). None — не удалось узнать.
 /// Так поиск DevTools-порта не ждёт таймаутов на закрытых портах (Windows долго отказывает).
+#[cfg(windows)]
 fn listening_ports() -> Option<Vec<u16>> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER};
     use windows_sys::Win32::Networking::WinSock::AF_INET;

@@ -20,7 +20,8 @@ function toast(msg) {
   document.body.appendChild(t);
   setTimeout(() => t.remove(), 1800);
 }
-const keyLabel = (k) => (k || "").split("+").filter(Boolean).map((p) => `<kbd>${esc({ RAlt: "Right Alt", LAlt: "Left Alt", RCtrl: "Right Ctrl", LCtrl: "Left Ctrl", LWin: "Win", RWin: "Win", LShift: "Shift", RShift: "Right Shift" }[p] || p)}</kbd>`).join(" ");
+const ALT = MAC ? "Option" : "Alt", WIN = MAC ? "Command" : "Win";
+const keyLabel = (k) => (k || "").split("+").filter(Boolean).map((p) => `<kbd>${esc({ RAlt: "Right " + ALT, LAlt: "Left " + ALT, RCtrl: "Right Ctrl", LCtrl: "Left Ctrl", LWin: WIN, RWin: WIN, LShift: "Shift", RShift: "Right Shift" }[p] || p)}</kbd>`).join(" ");
 const n0 = (n) => Math.round(n).toLocaleString("en-US");
 function fmtMin(m) { if (m < 1) return [Math.round(m * 60), "sec"]; if (m < 60) return [Math.round(m), "min"]; return [(m / 60).toFixed(m < 600 ? 1 : 0), "h"]; }
 const hhmm = (ts) => new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -77,6 +78,43 @@ function go(p) {
   (VIEWS[p] || VIEWS.home)();
 }
 
+// ---------- macOS permissions ----------
+// Without Accessibility macOS gives Voxly no keys and no paste, so ask before anything else.
+function permRows(short) {
+  const p = S.perms;
+  if (!p || (p.accessibility && (short || p.screen))) return "";
+  const row = (k, ok, t, d) => (ok ? "" : `<div class="settings-row"><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div><div class="ctl"><button class="btn ${k === "accessibility" ? "primary" : ""}" data-perm="${k}">Open System Settings</button></div></div>`);
+  return `<div class="section" style="margin:0 0 28px"><header><h2>Permissions</h2></header><div class="list">
+    ${row("accessibility", p.accessibility, "Accessibility", "Voxly needs it to notice your shortcut and to paste text. Turn on Voxly in the list; it starts working at once.")}
+    ${short ? "" : row("screen", p.screen, "Screen Recording", "Optional. The agent uses it for screenshots and the color picker for the pixel you click.")}</div></div>`;
+}
+let permTimer = null;
+function bindPerms() {
+  const list = $$("[data-perm]");
+  list.forEach((b) => (b.onclick = () => api("permission", { kind: b.dataset.perm })));
+  clearInterval(permTimer);
+  if (!list.length) return;
+  permTimer = setInterval(async () => {
+    const was = JSON.stringify(S.perms), next = await api("state");
+    if (JSON.stringify(next.perms) === was) return;
+    S = next;
+    if ($("#otry")) return onboarding(2);
+    if (!$("#layer").innerHTML && (page === "home" || page === "settings")) go(page);
+  }, 2000);
+}
+
+// ---------- updates ----------
+async function showUpdate(u) {
+  if (!$("#updbox")) return;
+  u = u || (await api("update_status"));
+  const box = $("#updbox");
+  if (!box) return;
+  if (!u || !u.enabled) { box.innerHTML = ""; return; }
+  const text = { idle: "Voxly checks for new versions by itself.", checking: "Checking…", latest: "You have the latest version.", downloading: `Downloading ${u.version}…`, ready: `Version ${u.version} is ready. It installs when you quit Voxly or step away for ten minutes.`, error: "The update did not work. Voxly will try again later." }[u.state];
+  box.innerHTML = `<header><h2>Updates</h2></header><div class="list"><div class="settings-row"><div class="grow"><div class="t">Version ${esc(u.current)}</div><div class="d">${esc(text)}</div></div><div class="ctl"><button class="btn sm ${u.state === "ready" ? "primary" : ""}" id="updgo" ${["checking", "downloading"].includes(u.state) ? "disabled" : ""}>${u.state === "ready" ? "Restart to update" : "Check now"}</button></div></div></div>`;
+  $("#updgo").onclick = () => api(u.state === "ready" ? "update_install" : "update_check").catch((e) => toast(String(e)));
+}
+
 // ---------- Home ----------
 async function viewHome() {
   const h = await api("home");
@@ -89,10 +127,10 @@ async function viewHome() {
   const fmtDay = (s) => new Date(s + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   const hk = S.settings.hotkeys;
   const tries = ["Open Telegram, find Anna and write that I'm running late — don't send", "Open the release notes and close the other tabs", "Find the invoice PDF from last week", "Scroll down", "Remind me to call the dentist at 15:00"];
-  $("#page").innerHTML = `
+  $("#page").innerHTML = `${permRows(true)}
     <div class="hero">
       <div class="hero-top"><div class="grow"><h1>${hello}</h1><p>Hold ${keyLabel(hk.dictate)} to dictate anywhere${hk.agent ? ` · hold ${keyLabel(hk.agent)} and tell Voxly what to do` : ""}.</p></div></div>
-      <div class="ask"><span class="ask-ic">${icon("sparkles", 18)}</span><input id="hask" placeholder="Ask Voxly to do something on your PC…" aria-label="Task for Voxly"><button class="btn primary" id="hrun">Run <kbd>↵</kbd></button></div>
+      <div class="ask"><span class="ask-ic">${icon("sparkles", 18)}</span><input id="hask" placeholder="Ask Voxly to do something on your ${PC}…" aria-label="Task for Voxly"><button class="btn primary" id="hrun">Run <kbd>↵</kbd></button></div>
       <div class="tries">${tries.map((t) => `<button class="try" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
     </div>
     <div class="kpis">
@@ -107,6 +145,7 @@ async function viewHome() {
     <div class="section"><header><h2>Recent</h2><button class="btn sm" id="all">View all</button></header>
       <div class="list feed" id="feed">${h.recent.length ? "" : `<div class="empty"><b>Nothing here yet</b>Your dictations will show up here.</div>`}</div></div>`;
   $("#all").onclick = () => go("history");
+  bindPerms();
   const runAsk = async () => { const p = $("#hask").value.trim(); if (!p) return $("#hask").focus(); try { await api("agent_run", { prompt: p }); $("#hask").value = ""; } catch (e) { toast(String(e)); } };
   $("#hrun").onclick = runAsk;
   $("#hask").onkeydown = (e) => e.key === "Enter" && runAsk();
@@ -120,14 +159,14 @@ async function viewHome() {
 let histQ = "", histKind = "";
 async function viewHistory() {
   $("#page").innerHTML = `
-    <div class="page-head"><div class="grow"><h1>History</h1><p>Stored only on this PC.${S.settings.retention_days ? ` Kept for ${S.settings.retention_days} days.` : ""}</p></div><button class="btn sm danger" id="clear">Clear all</button></div>
+    <div class="page-head"><div class="grow"><h1>History</h1><p>Stored only on this ${PC}.${S.settings.retention_days ? ` Kept for ${S.settings.retention_days} days.` : ""}</p></div><button class="btn sm danger" id="clear">Clear all</button></div>
     <div class="toolbar"><div class="search">${icon("search", 16)}<input class="input" id="q" placeholder="Search history" value="${esc(histQ)}" aria-label="Search history"></div>
     ${seg("kind", histKind, [["", "All"], ["dictation", "Dictation"], ["command", "Edit"], ["snippet", "Snippets"], ["agent", "Agent"]])}</div>
     <div id="hist" class="hist"></div>`;
   let t = 0;
   $("#q").oninput = (e) => { histQ = e.target.value; clearTimeout(t); t = setTimeout(fillHistory, 120); };
   bindSeg("kind", (v) => { histKind = v; fillHistory(); });
-  $("#clear").onclick = () => confirmBox("Clear all history?", "Every dictation stored on this PC is deleted. This can't be undone.", "Clear history", async () => { await api("history_clear"); fillHistory(); toast("History cleared"); });
+  $("#clear").onclick = () => confirmBox("Clear all history?", `Every dictation stored on this ${PC} is deleted. This can't be undone.`, "Clear history", async () => { await api("history_clear"); fillHistory(); toast("History cleared"); });
   if (!S.settings.store_history) $("#hist").innerHTML = `<div class="note"><b>History is off.</b> Turn on “Store history” in Settings → Privacy to keep your dictations here.</div>`;
   else fillHistory();
 }
@@ -199,7 +238,7 @@ function editStyle(id) {
       <div class="field"><label for="prompt">Instructions for the AI</label><textarea class="input" id="prompt" rows="5">${esc(draft.prompt)}</textarea></div>
       ${draft.id === "default" ? "" : `
       <div class="field"><label>Apps (process name)</label><div class="chips">${chips(draft.apps, "apps")}</div>
-        <div style="display:flex;gap:8px;margin-top:4px"><input class="input" id="newapp" placeholder="e.g. Telegram.exe" style="max-width:280px"><button class="btn sm" id="addapp">${icon("plus", 14)} Add</button></div></div>
+        <div style="display:flex;gap:8px;margin-top:4px"><input class="input" id="newapp" placeholder="e.g. ${MAC ? "Telegram" : "Telegram.exe"}" style="max-width:280px"><button class="btn sm" id="addapp">${icon("plus", 14)} Add</button></div></div>
       <div class="field"><label>Websites (word in the browser tab title)</label><div class="chips">${chips(draft.sites, "sites")}</div>
         <div style="display:flex;gap:8px;margin-top:4px"><input class="input" id="newsite" placeholder="e.g. Gmail" style="max-width:280px"><button class="btn sm" id="addsite">${icon("plus", 14)} Add</button></div></div>`}`;
     $("#back").onclick = () => viewFormatting();
@@ -287,7 +326,7 @@ const HOTKEYS = [
   ["dictate", "Dictate", "Hold to talk. Double-tap to keep listening hands-free.", false],
   ["handsfree", "Hands-free", "Starts listening without holding a key. Press the dictate key or Enter to finish.", true],
   ["command", "Edit with voice", "Select text, hold and say what to change. Nothing selected: ask a question.", true],
-  ["agent", "Agent", "Hold and ask Voxly to do something on your PC.", true],
+  ["agent", "Agent", `Hold and ask Voxly to do something on your ${PC}.`, true],
   ["paste_last", "Paste last dictation", "Pastes your last result again.", true],
   ["tasks", "Task panel", "Shows or hides the agent's task panel.", true],
 ];
@@ -298,13 +337,14 @@ async function viewSettings() {
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
   $("#page").innerHTML = `
     <div class="page-head"><div class="grow"><h1>Settings</h1></div></div>
+    ${permRows()}
     <div class="section" style="margin-top:0"><header><h2>Shortcuts</h2></header><div class="list">
       ${HOTKEYS.map(([k, t, d, clear]) => `<div class="settings-row"><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div><div class="ctl"><button class="btn capture" data-hk="${k}">${st.hotkeys[k] ? keyLabel(st.hotkeys[k]) : `<span class="faint">Not set</span>`}</button>${clear && st.hotkeys[k] ? `<button class="icon-btn" data-clr="${k}" title="Remove shortcut">${icon("x", 15)}</button>` : ""}</div></div>`).join("")}
       <div class="settings-row"><div class="grow"><div class="t">Tap to keep listening</div><div class="d">How a short press of the dictate key starts hands-free mode.</div></div><div class="ctl">${seg("trig", st.toggle_trigger, [["double", "Double-tap"], ["single", "Single tap"]])}</div></div>
       <div class="settings-row"><div class="grow"><div class="t">Enter finishes hands-free</div><div class="d">While Voxly listens hands-free, Enter stops and pastes.</div></div><div class="ctl">${sw("enter", st.enter_stops, "Enter finishes hands-free")}</div></div>
     </div></div>
     <div class="section"><header><h2>Microphone</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">Input device</div><div class="d"><div class="meter" style="max-width:260px;margin-top:8px"><i id="lvl"></i></div></div></div><div class="ctl"><select class="input" id="mic">${opt("", "Default (Windows)", st.microphone)}${S.mics.map((m) => opt(m, m, st.microphone)).join("")}</select><button class="btn sm" id="mtest">Test</button></div></div>
+      <div class="settings-row"><div class="grow"><div class="t">Input device</div><div class="d"><div class="meter" style="max-width:260px;margin-top:8px"><i id="lvl"></i></div></div></div><div class="ctl"><select class="input" id="mic">${opt("", "System default", st.microphone)}${S.mics.map((m) => opt(m, m, st.microphone)).join("")}</select><button class="btn sm" id="mtest">Test</button></div></div>
     </div></div>
     <div class="section"><header><h2>Language</h2></header><div class="list">
       <div class="settings-row"><div class="grow"><div class="t">Languages you speak</div><div class="d">Voxly detects which one you use, even mixed. Others are corrected to the nearest.</div></div></div>
@@ -326,17 +366,20 @@ async function viewSettings() {
       <div class="settings-row"><div class="grow"><div class="t">Paste where I started</div><div class="d">If you switch windows while talking, the text goes back to the window you started in.</div></div><div class="ctl">${sw("start", st.paste_to_start, "Paste where I started")}</div></div>
     </div></div>
     <div class="section"><header><h2>Privacy</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">Store history</div><div class="d">Saved only on this PC. Off deletes the stored history.</div></div><div class="ctl">${sw("hist", st.store_history, "Store history")}</div></div>
+      <div class="settings-row"><div class="grow"><div class="t">Store history</div><div class="d">Saved only on this ${PC}. Off deletes the stored history.</div></div><div class="ctl">${sw("hist", st.store_history, "Store history")}</div></div>
       <div class="settings-row"><div class="grow"><div class="t">Keep audio recordings</div><div class="d">Off by default. Audio is sent to Groq for recognition and not kept.</div></div><div class="ctl">${sw("aud", st.store_audio, "Keep audio recordings")}</div></div>
       <div class="settings-row"><div class="grow"><div class="t">Delete history after</div></div><div class="ctl"><select class="input" id="ret">${[[0, "Never"], [1, "1 day"], [7, "7 days"], [30, "30 days"], [90, "90 days"]].map(([v, l]) => `<option value="${v}" ${v === st.retention_days ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
     </div></div>
     <div class="section"><header><h2>Groq API key</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">${S.has_key ? "Key saved" : "No key"}</div><div class="d">${S.has_key ? "Stored in Windows Credential Manager. Voxly never shows it. Dictation, editing and polishing use Groq; the agent's own provider and key are on the Agent page." : "Voxly needs a free Groq key for speech recognition, editing and polishing. The agent's own provider is on the Agent page."}</div></div>
+      <div class="settings-row"><div class="grow"><div class="t">${S.has_key ? "Key saved" : "No key"}</div><div class="d">${S.has_key ? `Stored in ${VAULT}. Voxly never shows it. Dictation, editing and polishing use Groq; the agent's own provider and key are on the Agent page.` : "Voxly needs a free Groq key for speech recognition, editing and polishing. The agent's own provider is on the Agent page."}</div></div>
         <div class="ctl"><button class="btn sm" id="getkey">${icon("external-link", 14)} Get a key</button>${S.has_key ? `<button class="btn sm danger" id="rmkey">Remove</button>` : ""}</div></div>
       <div class="settings-row"><div class="grow"><input class="input" id="newkey" type="password" autocomplete="off" spellcheck="false" placeholder="${S.has_key ? "Paste a new key to replace it" : "gsk_…"}" aria-label="Groq API key"><div class="err-text" id="keyerr"></div></div><div class="ctl" style="align-self:flex-start"><button class="btn primary" id="setkey">Save key</button></div></div>
     </div></div>
+    <div class="section" id="updbox"></div>
     <p class="faint" style="font-size:12px;margin-top:28px">Voxly ${esc(S.version)} · Network: Groq only, plus what you turn on.</p>`;
 
+  bindPerms();
+  showUpdate();
   $$("[data-hk]").forEach((b) => (b.onclick = () => startCapture(b)));
   $$("[data-clr]").forEach((b) => (b.onclick = () => save((s) => (s.hotkeys[b.dataset.clr] = "")).then(viewSettings)));
   bindSeg("trig", (v) => save((s) => (s.toggle_trigger = v)));
@@ -360,7 +403,7 @@ async function viewSettings() {
   $("#keep").onchange = (e) => save((s) => (s.keep_clipboard = e.target.checked));
   $("#start").onchange = (e) => save((s) => (s.paste_to_start = e.target.checked));
   $("#hist").onchange = (e) => {
-    if (!e.target.checked) { e.target.checked = true; return confirmBox("Turn off history?", "Voxly stops saving dictations and deletes the history stored on this PC.", "Turn off", () => save((s) => (s.store_history = false)).then(viewSettings)); }
+    if (!e.target.checked) { e.target.checked = true; return confirmBox("Turn off history?", `Voxly stops saving dictations and deletes the history stored on this ${PC}.`, "Turn off", () => save((s) => (s.store_history = false)).then(viewSettings)); }
     save((s) => (s.store_history = true));
   };
   $("#aud").onchange = (e) => save((s) => (s.store_audio = e.target.checked));
@@ -386,7 +429,7 @@ on("hotkey-captured", async (name) => {
   const k = capturing; capturing = null;
   if (!k) return;
   if (name === "Esc" || !name) { viewSettings(); return; }
-  if (name.startsWith("!unsafe:")) { toast(`“${name.slice(8)}” alone would fire while you type. Hold Ctrl, Alt or Win with it.`); VIEWS[page] ? VIEWS[page]() : viewSettings(); return; }
+  if (name.startsWith("!unsafe:")) { toast(`“${name.slice(8)}” alone would fire while you type. Hold Ctrl, ${ALT} or ${WIN} with it.`); VIEWS[page] ? VIEWS[page]() : viewSettings(); return; }
   await save((s) => (s.hotkeys[k] = name));
   if (page === "settings" || page === "extensions") VIEWS[page]();
 });
@@ -441,14 +484,14 @@ function onboarding(step = 0) {
   const bar = `<div class="steps">${Array.from({ length: steps }, (_, i) => `<i class="${i <= step ? "on" : ""}"></i>`).join("")}</div>`;
   const h = S.settings.hotkeys;
   const bodies = [
-    `<h3>Connect Groq</h3><p class="muted" style="margin:0 0 16px">Voxly turns speech into text with Groq. Create a free API key and paste it here. It is stored in Windows Credential Manager. The agent can use any provider later — in Agent → Settings.</p>
+    `<h3>Connect Groq</h3><p class="muted" style="margin:0 0 16px">Voxly turns speech into text with Groq. Create a free API key and paste it here. It is stored in ${VAULT}. The agent can use any provider later — in Agent → Settings.</p>
      <div style="display:flex;gap:8px"><input class="input" id="okey" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_…" aria-label="Groq API key"><button class="btn" id="oget">${icon("external-link", 14)} Get a key</button></div><div class="err-text" id="oerr">${S.has_key ? '<span class="ok-text">A key is already saved. You can continue.</span>' : ""}</div>`,
     `<h3>Check your microphone</h3><p class="muted" style="margin:0 0 16px">Say something. The bar should move.</p>
-     <select class="input" id="omic"><option value="">Default (Windows)</option>${S.mics.map((m) => `<option ${m === S.settings.microphone ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
+     <select class="input" id="omic"><option value="">System default</option>${S.mics.map((m) => `<option ${m === S.settings.microphone ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
      <div class="meter" style="margin-top:16px"><i id="olvl"></i></div>`,
-    `<h3>Try it</h3><p class="muted" style="margin:0 0 16px">Click into the box, hold ${keyLabel(h.dictate)} and say a sentence. Release to paste.</p>
+    `${permRows(true)}<h3>Try it</h3><p class="muted" style="margin:0 0 16px">Click into the box, hold ${keyLabel(h.dictate)} and say a sentence. Release to paste.</p>
      <textarea class="input" id="otry" rows="4" placeholder="Your words land here"></textarea><div class="ok-text" id="ook"></div>`,
-    `<h3>You're set</h3><p class="muted" style="margin:0 0 16px">Voxly lives in the tray. These keys work in every app:</p>
+    `<h3>You're set</h3><p class="muted" style="margin:0 0 16px">Voxly lives in the ${MAC ? "menu bar" : "tray"}. These keys work in every app:</p>
      <div class="list">${HOTKEYS.filter(([k]) => h[k]).map(([k, t, d]) => `<div class="row" style="min-height:52px"><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div>${keyLabel(h[k])}</div>`).join("")}</div>`,
   ];
   $("#layer").innerHTML = `<div class="scrim"><div class="modal onb" role="dialog" aria-modal="true">${bar}<div class="onb-art">${onbArt(step)}</div><div class="onb-step">${bodies[step]}</div>
@@ -456,6 +499,7 @@ function onboarding(step = 0) {
   stopMicTest();
   if (step === 0) $("#oget").onclick = () => api("open_url", { url: "https://console.groq.com/keys" });
   if (step === 1) { startMicTest($("#omic").value, $("#olvl"), null); $("#omic").onchange = (e) => { stopMicTest(); save((s) => (s.microphone = e.target.value), true); startMicTest(e.target.value, $("#olvl"), null); }; }
+  bindPerms();
   if (step === 2) setTimeout(() => $("#otry").focus(), 50);
   $("#oback").onclick = () => onboarding(step - 1);
   $("#onext").onclick = async () => {
@@ -475,6 +519,7 @@ on("history-changed", () => {
   if (page === "home" && !$("#layer").innerHTML) viewHome();
   if (page === "history") fillHistory();
 });
+on("update-status", showUpdate);
 on("tasks-changed", () => page === "agent" && !$("#layer").innerHTML && viewAgent());
 on("settings-changed", async () => { S = await api("state"); applyTheme(); renderChrome(); });
 on("navigate", (p) => p && go(p));
@@ -496,6 +541,6 @@ const VIEWS = { home: viewHome, history: viewHistory, formatting: () => viewForm
   go(VIEWS[want] ? want : "home");
   if (!S.settings.onboarded || !S.has_key) onboarding(0);
   document.addEventListener("keydown", (e) => {
-    if (e.ctrlKey && /^[1-8]$/.test(e.key)) { e.preventDefault(); go(PAGES[Number(e.key) - 1][0]); }
+    if ((e.ctrlKey || e.metaKey) && /^[1-8]$/.test(e.key)) { e.preventDefault(); go(PAGES[Number(e.key) - 1][0]); }
   });
 })();

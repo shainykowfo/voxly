@@ -1,7 +1,7 @@
-//! Простой лог в %APPDATA%/io.github.shainykowfo.voxly/voxly.log
+//! Простой лог в папку данных программы/voxly.log
 use std::io::Write;
 pub fn log(msg: &str) {
-    let dir = std::env::var("APPDATA").unwrap_or_default() + "/io.github.shainykowfo.voxly";
+    let dir = format!("{}/io.github.shainykowfo.voxly", crate::apps::data_dir().display());
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.clone() + "/voxly.log";
     // не даём логу расти бесконечно

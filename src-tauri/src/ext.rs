@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
-use windows_sys::Win32::System::DataExchange::*;
+use crate::winutil::{clipboard_private, clipboard_seq};
 
 /// Наши временные записи в буфер (вставка диктовки) не попадают в историю.
 pub static IGNORE_UNTIL: AtomicI64 = AtomicI64::new(0);
@@ -33,20 +33,6 @@ pub static CLIP_ON: AtomicBool = AtomicBool::new(false);
 pub static CLIP_KEEP_DAYS: AtomicI64 = AtomicI64::new(7);
 pub static CLIPS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-/// Менеджеры паролей помечают свои записи — такие не сохраняем.
-fn excluded() -> bool {
-    unsafe {
-        let a = RegisterClipboardFormatW(wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr());
-        let b = RegisterClipboardFormatW(wide("Clipboard Viewer Ignore").as_ptr());
-        let c = RegisterClipboardFormatW(wide("CanIncludeInClipboardHistory").as_ptr());
-        (a != 0 && IsClipboardFormatAvailable(a) != 0) || (b != 0 && IsClipboardFormatAvailable(b) != 0) || (c != 0 && IsClipboardFormatAvailable(c) != 0)
-    }
-}
 
 pub fn classify(t: &str) -> &'static str {
     let s = t.trim();
@@ -113,15 +99,15 @@ pub fn start_clipboard_watch(dir: PathBuf) {
     }
     *DIR.lock().unwrap() = Some(dir);
     std::thread::spawn(move || {
-        let mut last = unsafe { GetClipboardSequenceNumber() };
+        let mut last = clipboard_seq();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(450));
-            let seq = unsafe { GetClipboardSequenceNumber() };
+            let seq = clipboard_seq();
             if seq == last {
                 continue;
             }
             last = seq;
-            if !CLIP_ON.load(Ordering::Relaxed) || chrono::Utc::now().timestamp_millis() < IGNORE_UNTIL.load(Ordering::Relaxed) || excluded() {
+            if !CLIP_ON.load(Ordering::Relaxed) || chrono::Utc::now().timestamp_millis() < IGNORE_UNTIL.load(Ordering::Relaxed) || clipboard_private() {
                 continue;
             }
             std::thread::sleep(std::time::Duration::from_millis(60));

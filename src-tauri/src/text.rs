@@ -37,7 +37,7 @@ pub fn is_hallucination(raw: &str) -> bool {
 }
 
 pub fn is_browser(exe_lower: &str) -> bool {
-    ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "arc.exe", "vivaldi.exe", "zen.exe", "comet.exe"].contains(&exe_lower)
+    ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "arc.exe", "vivaldi.exe", "zen.exe", "comet.exe", "safari.exe"].contains(&exe_lower)
 }
 
 /// Слова-паразиты и самоисправления: если они есть, текст нужно чистить моделью.

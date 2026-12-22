@@ -1,8 +1,8 @@
 // Extensions page (stage 4). Helpers from app.js: api, $, $$, esc, icon, sw, seg, bindSeg, save, toast, keyLabel, confirmBox, startCapture.
 const EXT = [
-  { id: "clipboard", hk: "clipboard", name: "Clipboard history", ic: "clipboard-list", say: "“Voxly, clipboard”", desc: "Text, links and images you copy, searchable and grouped by day. Kept on this PC only. Password managers' entries are skipped." },
+  { id: "clipboard", hk: "clipboard", name: "Clipboard history", ic: "clipboard-list", say: "“Voxly, clipboard”", desc: `Text, links and images you copy, searchable and grouped by day. Kept on this ${PC} only. Password managers' entries are skipped.` },
   { id: "color", hk: "color", name: "Color picker", ic: "pipette", say: "“Voxly, color picker”", desc: "Click any pixel on screen and the color is copied in the format you choose." },
-  { id: "awake", hk: "awake", name: "Keep awake", ic: "coffee", say: "“Voxly, keep awake until six”", desc: "Stops Windows from sleeping or turning off the screen while you need it." },
+  { id: "awake", hk: "awake", name: "Keep awake", ic: "coffee", say: "“Voxly, keep awake until six”", desc: "Stops the computer from sleeping or turning off the screen while you need it." },
   { id: "processes", hk: "processes", name: "Processes", ic: "cpu", say: "“Voxly, processes”", desc: "What uses your CPU and memory right now. Ending an app always asks first." },
 ];
 window.ExtView = async function () {
@@ -14,7 +14,7 @@ window.ExtView = async function () {
   const body = {
     clipboard: () => `
       <div class="settings-row"><div class="grow"><div class="t">Keep items for</div></div><div class="ctl">${seg("ckeep", e.clipboard_keep, [["day", "1 day"], ["week", "7 days"], ["month", "30 days"]])}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Enter in the list</div><div class="d">Ctrl+Enter does the other one.</div></div><div class="ctl">${seg("center", e.clipboard_enter, [["paste", "Paste"], ["copy", "Copy"]])}</div></div>
+      <div class="settings-row"><div class="grow"><div class="t">Enter in the list</div><div class="d">${MAC ? "Cmd" : "Ctrl"}+Enter does the other one.</div></div><div class="ctl">${seg("center", e.clipboard_enter, [["paste", "Paste"], ["copy", "Copy"]])}</div></div>
       <div class="settings-row"><div class="grow"><div class="t">${es.clips} items saved</div></div><div class="ctl"><button class="btn sm" data-open="clipboard">Open</button><button class="btn sm" id="cclear" ${es.clips ? "" : "disabled"}>Clear history</button></div></div>`,
     color: () => `
       <div class="settings-row"><div class="grow"><div class="t">Copy as</div></div><div class="ctl">${seg("cfmt", fmt, [["hex", "HEX"], ["rgb", "RGB"], ["hsl", "HSL"], ["oklch", "OKLCH"]])}</div></div>
@@ -41,7 +41,7 @@ window.ExtView = async function () {
   if (e.clipboard) {
     bindSeg("ckeep", (v) => save((s) => (s.ext.clipboard_keep = v), true));
     bindSeg("center", (v) => save((s) => (s.ext.clipboard_enter = v), true));
-    $("#cclear").onclick = () => confirmBox("Clear clipboard history?", `All ${es.clips} saved items are deleted from this PC. This can't be undone.`, "Clear", async () => { await api("clips_clear"); toast("Clipboard history cleared"); ExtView(); });
+    $("#cclear").onclick = () => confirmBox("Clear clipboard history?", `All ${es.clips} saved items are deleted from this ${PC}. This can't be undone.`, "Clear", async () => { await api("clips_clear"); toast("Clipboard history cleared"); ExtView(); });
   }
   if (e.color) {
     bindSeg("cfmt", (v) => save((s) => (s.ext.color_format = v), true));

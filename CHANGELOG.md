@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3
+
+- macOS version for Apple Silicon and Intel
+- Automatic updates: a new version downloads by itself and installs when you quit or step away
+
 ## 0.3.2
 
 The first release with a main window and an agent.

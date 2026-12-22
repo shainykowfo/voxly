@@ -6,9 +6,9 @@
 //! Идея и порядок блокировки — из Freefall (MIT, providers/chatgpt.py), см. THIRD_PARTY.md. Ключи и
 //! токены Codex Voxly не читает и не передаёт: только запускает CLI.
 use serde_json::{json, Value};
+use crate::apps::Quiet;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -27,25 +27,16 @@ const ALLOWED_ITEMS: &[&str] = &["userMessage", "agentMessage", "reasoning", "pl
 pub const SIGN_IN_HINT: &str = "Codex CLI is not signed in. Open a terminal, run `codex login` and choose Sign in with ChatGPT.";
 pub const INSTALL_HINT: &str = "Codex CLI is not installed. Install it with `npm i -g @openai/codex`, then run `codex login`.";
 
-fn appdata() -> PathBuf {
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
-}
-
 /// Нативный codex.exe из npm-установки (обёртка codex.cmd открывала бы консоль).
 pub fn find() -> Option<PathBuf> {
-    let root = appdata().join("npm").join("node_modules").join("@openai").join("codex");
+    let root = crate::apps::data_dir().join("npm").join("node_modules").join("@openai").join("codex");
     let exe = root.join("node_modules").join("@openai").join("codex-win32-x64").join("vendor").join("x86_64-pc-windows-msvc").join("bin").join("codex.exe");
     if exe.is_file() {
         return Some(exe);
     }
     // другой менеджер пакетов: ищем codex.exe рядом с codex в PATH
-    for dir in std::env::var("PATH").unwrap_or_default().split(';') {
-        let p = PathBuf::from(dir.trim()).join("codex.exe");
-        if !dir.trim().is_empty() && p.is_absolute() && p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).map(|d| d.join(if cfg!(windows) { "codex.exe" } else { "codex" })).find(|p| p.is_absolute() && p.is_file())
 }
 
 fn package_root(exe: &std::path::Path) -> Option<PathBuf> {
@@ -59,7 +50,7 @@ fn package_root(exe: &std::path::Path) -> Option<PathBuf> {
 
 fn command(exe: &std::path::Path) -> Command {
     let mut c = Command::new(exe);
-    c.creation_flags(crate::apps::NO_WINDOW).current_dir(workdir()).env("CODEX_MANAGED_BY_NPM", "1");
+    c.quiet().current_dir(workdir()).env("CODEX_MANAGED_BY_NPM", "1");
     if let Some(r) = package_root(exe) {
         c.env("CODEX_MANAGED_PACKAGE_ROOT", r);
     }
@@ -71,7 +62,7 @@ fn command(exe: &std::path::Path) -> Command {
 }
 
 pub fn workdir() -> PathBuf {
-    let d = appdata().join("io.github.shainykowfo.voxly").join("codex-workdir");
+    let d = crate::apps::data_dir().join("io.github.shainykowfo.voxly").join("codex-workdir");
     let _ = std::fs::create_dir_all(&d);
     d
 }

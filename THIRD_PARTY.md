@@ -9,13 +9,13 @@ Voxly bundles or links the following third-party work.
 | Geist, Geist Mono (Vercel) | `src/fonts/*.woff2` (via `@fontsource/geist`, `@fontsource/geist-mono`) | SIL Open Font License 1.1 | https://github.com/vercel/geist-font |
 | Lucide icons (subset) | `src/icons.js` (path data from `lucide-static`) | ISC | https://lucide.dev |
 
-## Rust crates (linked into `voxly.exe`)
+## Rust crates (linked into the app)
 
 Direct dependencies; all are MIT and/or Apache-2.0 licensed (some dual-licensed).
 
 | Crate | License |
 |---|---|
-| tauri, tauri-plugin-single-instance, tauri-plugin-notification | MIT OR Apache-2.0 |
+| tauri, tauri-plugin-single-instance, tauri-plugin-notification, tauri-plugin-updater | MIT OR Apache-2.0 |
 | serde, serde_json | MIT OR Apache-2.0 |
 | chrono | MIT OR Apache-2.0 |
 | cpal | Apache-2.0 |
@@ -28,6 +28,9 @@ Direct dependencies; all are MIT and/or Apache-2.0 licensed (some dual-licensed)
 | sysinfo | MIT |
 | windows-sys | MIT OR Apache-2.0 |
 | windows (0.61, UI Automation / COM / Credential Manager) | MIT OR Apache-2.0 |
+| core-foundation, security-framework (macOS) | MIT OR Apache-2.0 |
+| objc2, objc2-foundation (macOS) | MIT |
+| objc2-app-kit, dispatch2 (macOS) | Zlib OR Apache-2.0 OR MIT |
 
 Transitive dependencies can be listed with `cargo tree` (and their licenses with `cargo license`).
 
@@ -58,9 +61,9 @@ earlier Voxly commits (same author and project), not from third parties.
 
 Speech recognition and dictation run on Groq Whisper (https://groq.com) with the user's own API key.
 The agent's model can use Groq, OpenRouter, OpenAI, Anthropic, Gemini or a local Ollama server, only
-with the key the user saves (keys live in Windows Credential Manager; Ollama needs none).
+with the key the user saves (keys live in Windows Credential Manager or the macOS Keychain; Ollama needs none).
 Screenshots are sent only when the user turns on "Let the agent see the screen" and only to
-vision-capable models; UI text comes from local Windows UI Automation. Browser tabs are read
+vision-capable models; UI text comes from local UI Automation (Windows) or the Accessibility API (macOS). Browser tabs are read
 locally through Chrome DevTools Protocol on 127.0.0.1:9222–9232, and only when a browser is started
 with remote debugging. Web search in Agent mode queries DuckDuckGo (Bing as fallback) and reads the
 top result pages, only when the user asks the agent to search. The tool can be turned off in

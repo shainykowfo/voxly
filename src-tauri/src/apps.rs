@@ -1,10 +1,33 @@
-//! Приложения меню «Пуск»: поиск по имени и запуск (для агента).
+//! Приложения системы: поиск по имени и запуск (для агента).
 use serde::{Deserialize, Serialize};
-use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::Mutex;
 
-pub const NO_WINDOW: u32 = 0x0800_0000;
+/// Запуск консольных программ без всплывающего окна (в macOS окна и так нет).
+pub trait Quiet {
+    fn quiet(&mut self) -> &mut Self;
+}
+
+impl Quiet for Command {
+    fn quiet(&mut self) -> &mut Self {
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(self, 0x0800_0000);
+        self
+    }
+}
+
+fn home() -> Option<std::path::PathBuf> {
+    std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok().map(Into::into)
+}
+
+/// Папка данных программ: %APPDATA% или ~/Library/Application Support.
+pub fn data_dir() -> std::path::PathBuf {
+    if cfg!(windows) {
+        std::env::var("APPDATA").unwrap_or_default().into()
+    } else {
+        home().unwrap_or_default().join("Library/Application Support")
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartApp {
@@ -16,19 +39,14 @@ pub struct StartApp {
 
 static CACHE: Mutex<Option<(std::time::Instant, Vec<StartApp>)>> = Mutex::new(None);
 
-/// Все приложения меню «Пуск» (обычные и из Store), кэш на 10 минут.
+/// Все приложения (меню «Пуск» или папки Applications), кэш на 10 минут.
 pub fn start_apps() -> Vec<StartApp> {
     if let Some((t, v)) = CACHE.lock().unwrap().as_ref() {
         if t.elapsed().as_secs() < 600 && !v.is_empty() {
             return v.clone();
         }
     }
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select Name,AppID | ConvertTo-Json -Compress"])
-        .creation_flags(NO_WINDOW)
-        .output();
-    let Ok(out) = out else { return vec![] };
-    let mut apps: Vec<StartApp> = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap_or_default();
+    let mut apps = installed();
     apps.retain(|a| {
         let n = a.name.to_lowercase();
         !n.contains("uninstall") && !n.contains("удалить") && !n.contains("deinstall") && !n.contains("readme")
@@ -37,22 +55,52 @@ pub fn start_apps() -> Vec<StartApp> {
     apps
 }
 
-/// Разговорные названия → имя в «Пуске».
+#[cfg(windows)]
+fn installed() -> Vec<StartApp> {
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select Name,AppID | ConvertTo-Json -Compress"])
+        .quiet()
+        .output();
+    out.ok().and_then(|o| serde_json::from_str(&String::from_utf8_lossy(&o.stdout)).ok()).unwrap_or_default()
+}
+
+/// Пакеты .app из папок Applications и их подпапок; app_id — путь.
+#[cfg(target_os = "macos")]
+fn installed() -> Vec<StartApp> {
+    fn scan(dir: &std::path::Path, deep: bool, out: &mut Vec<StartApp>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "app") {
+                let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                out.push(StartApp { name, app_id: p.to_string_lossy().to_string() });
+            } else if deep && p.is_dir() {
+                scan(&p, false, out);
+            }
+        }
+    }
+    let mut out = vec![StartApp { name: "Finder".into(), app_id: "/System/Library/CoreServices/Finder.app".into() }];
+    for d in ["/Applications".into(), "/System/Applications".into(), home().unwrap_or_default().join("Applications")] {
+        scan(&d, true, &mut out);
+    }
+    out
+}
+
+/// Разговорные названия → имя в списке приложений.
 fn alias(n: &str) -> &str {
     match n {
         "телега" | "телеграм" | "телеграмм" | "тг" => "telegram",
         "ватсап" | "вотсап" | "whatsapp" => "whatsapp",
         "хром" => "chrome",
         "брейв" | "брэйв" => "brave",
-        "блокнот" => "notepad",
-        "проводник" | "explorer" => "file explorer",
+        "блокнот" | "notepad" => if cfg!(windows) { "notepad" } else { "textedit" },
+        "проводник" | "explorer" | "file explorer" => if cfg!(windows) { "file explorer" } else { "finder" },
         "калькулятор" | "rechner" => "calculator",
         "обсидиан" => "obsidian",
         "ноушен" | "ноушн" => "notion",
         "дискорд" => "discord",
         "спотифай" => "spotify",
         "вс код" | "vs code" | "вскод" => "visual studio code",
-        "настройки" | "einstellungen" => "settings",
+        "настройки" | "einstellungen" | "settings" => if cfg!(windows) { "settings" } else { "system settings" },
         _ => n,
     }
 }
@@ -71,30 +119,41 @@ pub fn find<'a>(apps: &'a [StartApp], name: &str) -> Option<&'a StartApp> {
 }
 
 pub fn launch(app: &StartApp) -> Result<(), String> {
-    Command::new("explorer.exe").arg(format!("shell:AppsFolder\\{}", app.app_id)).creation_flags(NO_WINDOW).spawn().map(|_| ()).map_err(|e| e.to_string())
+    if cfg!(windows) {
+        shell_open(&format!("shell:AppsFolder\\{}", app.app_id))
+    } else {
+        shell_open(&app.app_id)
+    }
 }
 
 pub fn shell_open(target: &str) -> Result<(), String> {
-    Command::new("explorer.exe").arg(target).creation_flags(NO_WINDOW).spawn().map(|_| ()).map_err(|e| e.to_string())
+    if !cfg!(windows) && !std::path::Path::new(target).exists() {
+        return Err(format!("Not found: {target}"));
+    }
+    Command::new(if cfg!(windows) { "explorer.exe" } else { "/usr/bin/open" }).arg(target).quiet().spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 pub fn open_url(url: &str) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only http(s) links".into());
     }
-    Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(NO_WINDOW).spawn().map(|_| ()).map_err(|e| e.to_string())
+    let mut c = if cfg!(windows) { Command::new("rundll32") } else { Command::new("/usr/bin/open") };
+    if cfg!(windows) {
+        c.arg("url.dll,FileProtocolHandler");
+    }
+    c.arg(url).quiet().spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Папки пользователя: «Downloads», «Загрузки», «Desktop», %USERPROFILE%…
 pub fn user_dir(name: &str) -> Option<std::path::PathBuf> {
-    let home = std::path::PathBuf::from(std::env::var("USERPROFILE").ok()?);
+    let home = home()?;
     let n = name.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase();
     let sub = match n.as_str() {
         "downloads" | "загрузки" | "download" => "Downloads",
         "documents" | "документы" | "dokumente" => "Documents",
         "desktop" | "рабочий стол" | "schreibtisch" => "Desktop",
         "pictures" | "изображения" | "картинки" | "фото" | "bilder" => "Pictures",
-        "videos" | "видео" => "Videos",
+        "videos" | "видео" => if cfg!(windows) { "Videos" } else { "Movies" },
         "music" | "музыка" | "musik" => "Music",
         "home" | "домашняя" | "" => "",
         _ => return None,
@@ -112,8 +171,8 @@ pub fn expand(path: &str) -> String {
         }
     }
     if let Some(rest) = p.strip_prefix("~") {
-        if let Ok(h) = std::env::var("USERPROFILE") {
-            p = format!("{h}{rest}");
+        if let Some(h) = home() {
+            p = format!("{}{rest}", h.display());
         }
     }
     p
@@ -125,7 +184,7 @@ pub fn find_files(query: &str, folder: &str, limit: usize) -> Vec<(String, std::
     let roots: Vec<std::path::PathBuf> = if !folder.trim().is_empty() {
         user_dir(folder).or_else(|| Some(std::path::PathBuf::from(expand(folder)))).into_iter().collect()
     } else {
-        ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"].iter().filter_map(|d| user_dir(d)).collect()
+        ["desktop", "documents", "downloads", "pictures", "videos", "music"].iter().filter_map(|d| user_dir(d)).collect()
     };
     let mut out = vec![];
     let mut budget = 40_000u32;

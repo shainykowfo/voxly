@@ -1,8 +1,8 @@
 //! MCP-клиент (stdio, JSON-RPC 2.0): свои серверы пользователя как инструменты агента.
 use serde_json::{json, Value};
+use crate::apps::Quiet;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
@@ -51,7 +51,7 @@ fn notify(c: &mut Conn, method: &str) {
 
 fn spawn(s: &crate::settings::McpServer) -> Result<Conn, String> {
     let cmd = s.command.trim();
-    let needs_cmd = !cmd.to_lowercase().ends_with(".exe") && !cmd.contains('\\') && !cmd.contains('/');
+    let needs_cmd = cfg!(windows) && !cmd.to_lowercase().ends_with(".exe") && !cmd.contains('\\') && !cmd.contains('/');
     let mut pc = if needs_cmd {
         let mut p = Command::new("cmd");
         p.arg("/c").arg(cmd);
@@ -59,7 +59,7 @@ fn spawn(s: &crate::settings::McpServer) -> Result<Conn, String> {
     } else {
         Command::new(cmd)
     };
-    pc.args(&s.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(crate::apps::NO_WINDOW);
+    pc.args(&s.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).quiet();
     for (k, v) in &s.env {
         pc.env(k, v);
     }

@@ -82,7 +82,7 @@ pub fn default_styles() -> Vec<Style> {
             "Code",
             "code",
             PROMPT_CODE,
-            &["code.exe", "cursor.exe", "windsurf.exe", "claude.exe", "opencode.exe", "windowsterminal.exe", "wt.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "idea64.exe", "pycharm64.exe", "webstorm64.exe", "rider64.exe", "devenv.exe", "sublime_text.exe", "zed.exe", "alacritty.exe", "wezterm-gui.exe", "warp.exe"],
+            &["code.exe", "cursor.exe", "windsurf.exe", "claude.exe", "opencode.exe", "windowsterminal.exe", "wt.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "idea64.exe", "pycharm64.exe", "webstorm64.exe", "rider64.exe", "devenv.exe", "sublime_text.exe", "zed.exe", "alacritty.exe", "wezterm-gui.exe", "warp.exe", "terminal.exe", "iterm2.exe", "ghostty.exe", "xcode.exe"],
             &["github.com", "claude.ai", "chatgpt.com", "stackoverflow", "replit", "codepen", "lovable", "bolt.new", "v0.dev"],
         ),
         s(
@@ -90,11 +90,11 @@ pub fn default_styles() -> Vec<Style> {
             "Chat",
             "message-circle",
             PROMPT_CHAT,
-            &["telegram.exe", "whatsapp.exe", "whatsapp.root.exe", "slack.exe", "discord.exe", "signal.exe", "ms-teams.exe", "teams.exe", "viber.exe", "messenger.exe"],
+            &["telegram.exe", "whatsapp.exe", "whatsapp.root.exe", "slack.exe", "discord.exe", "signal.exe", "ms-teams.exe", "teams.exe", "viber.exe", "messenger.exe", "messages.exe"],
             &["web.telegram.org", "telegram", "whatsapp", "slack", "discord", "messenger"],
         ),
-        s("email", "Email", "mail", PROMPT_EMAIL, &["outlook.exe", "olk.exe", "thunderbird.exe", "hxoutlook.exe"], &["mail.google.com", "gmail", "outlook.live.com", "outlook", "proton mail", "posteo", "web.de", "gmx"]),
-        s("notes", "Notes", "notebook-pen", PROMPT_NOTES, &["obsidian.exe", "notion.exe", "onenote.exe", "logseq.exe"], &["notion.so", "notion", "obsidian"]),
+        s("email", "Email", "mail", PROMPT_EMAIL, &["outlook.exe", "olk.exe", "thunderbird.exe", "hxoutlook.exe", "mail.exe"], &["mail.google.com", "gmail", "outlook.live.com", "outlook", "proton mail", "posteo", "web.de", "gmx"]),
+        s("notes", "Notes", "notebook-pen", PROMPT_NOTES, &["obsidian.exe", "notion.exe", "onenote.exe", "logseq.exe", "notes.exe"], &["notion.so", "notion", "obsidian"]),
     ]
 }
 
@@ -148,7 +148,7 @@ pub const DEFAULT_AGENT_MODEL: &str = "openai/gpt-oss-120b";
 
 impl Default for AgentSettings {
     fn default() -> Self {
-        let notes = std::env::var("USERPROFILE").map(|h| format!("{h}\\Documents\\Voxly Notes")).unwrap_or_default();
+        let notes = if cfg!(windows) { std::env::var("USERPROFILE").map(|h| format!("{h}\\Documents\\Voxly Notes")).unwrap_or_default() } else { "~/Documents/Voxly Notes".into() };
         AgentSettings { provider: DEFAULT_PROVIDER.into(), model: DEFAULT_AGENT_MODEL.into(), max_steps: 15, screenshot: true, notes_dir: notes, mcp: vec![], disabled_tools: vec![], picked: false }
     }
 }

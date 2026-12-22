@@ -54,6 +54,9 @@ nav { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; -webkit-
 .winctl button { width: 46px; height: 44px; border: 0; background: transparent; color: var(--sub); display: grid; place-items: center; cursor: pointer; }
 .winctl button:hover { background: var(--hover); color: var(--text); }
 .winctl button.close:hover { background: #e81123; color: #fff; }
+/* macOS draws its own window buttons over the sidebar */
+.mac .winctl { display: none; }
+.mac .side { padding-top: 44px; }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .page { max-width: 920px; margin: 0 auto; padding: 4px 40px 56px; animation: pagein .2s var(--ease); }
 @keyframes pagein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }

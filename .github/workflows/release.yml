@@ -1,0 +1,78 @@
+name: Release
+
+# A version tag builds both systems, starts the macOS build once, and publishes one release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: ''
+          - os: macos-latest
+            args: '--target universal-apple-darwin'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - if: runner.os == 'macOS'
+        name: Import the signing certificate
+        # Self-signed, but always the same one: macOS ties the Accessibility permission to it, so updates keep it.
+        run: |
+          KC="$RUNNER_TEMP/sign.keychain-db"
+          PW=$(openssl rand -hex 16)
+          echo "$MACOS_CERTIFICATE" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$PW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$PW" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PW" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -p codesigning "$KC"
+          cp /bin/ls "$RUNNER_TEMP/probe" && codesign --force -s "Voxly Self-Signed" "$RUNNER_TEMP/probe"
+          echo "APPLE_SIGNING_IDENTITY=Voxly Self-Signed" >> "$GITHUB_ENV"
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      - run: npx tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+      - run: node scripts/release.mjs collect
+      - if: runner.os == 'macOS'
+        name: Start the app
+        run: bash scripts/smoke-macos.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: 'release-${{ runner.os }}', path: out/release }
+      - if: runner.os == 'macOS' && always()
+        uses: actions/upload-artifact@v4
+        with: { name: smoke, path: out/smoke, if-no-files-found: ignore }
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: release-*, path: out/release, merge-multiple: true }
+      - run: node scripts/release.mjs publish
+        env:
+          GH_TOKEN: ${{ github.token }}

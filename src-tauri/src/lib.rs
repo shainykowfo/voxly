@@ -1,17 +1,24 @@
-//! Voxly 0.3 — диктовка, правка выделенного голосом, агент с глазами (UI Automation) и браузером (CDP), провайдеры моделей.
+//! Voxly 0.3 для Windows и macOS — диктовка, правка выделенного голосом, агент с глазами (UI Automation, AX API) и браузером (CDP), провайдеры моделей.
 //! Правый Alt: держать — рация, двойной тап — запись до следующего нажатия; RAlt+Space — без рук; Esc — отмена.
 mod agent;
 mod apps;
 mod audio;
 mod cdp;
+mod clip;
 mod codex;
 mod ext;
 mod groq;
 mod history;
 mod hook;
+#[cfg_attr(windows, path = "win/input.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/input.rs")]
 mod input;
+mod keys;
 mod llm;
 mod log;
+#[cfg(target_os = "macos")]
+#[path = "mac/ffi.rs"]
+mod mac;
 mod mcp;
 mod screen;
 mod secret;
@@ -19,7 +26,10 @@ mod settings;
 mod sys;
 mod text;
 mod uia;
+mod updates;
 mod web;
+#[cfg_attr(windows, path = "win/winutil.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/winutil.rs")]
 mod winutil;
 
 use history::{HistoryItem, Stats};
@@ -187,7 +197,10 @@ static LAST_ESC: AtomicU64 = AtomicU64::new(0);
 
 fn win_hwnd(app: &AppHandle, label: &str) -> Option<(tauri::WebviewWindow, isize)> {
     let w = app.get_webview_window(label)?;
+    #[cfg(windows)]
     let h = w.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(target_os = "macos")]
+    let h = w.ns_window().map(|h| h as isize).unwrap_or(0);
     Some((w, h))
 }
 
@@ -1267,7 +1280,7 @@ fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
         HotEvent::Snippet(n, snippet) => {
             let keep = false;
             std::thread::spawn(move || {
-                input::tap(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_BACK, n as u32);
+                input::tap(keys::VK_BACK, n as u32);
                 std::thread::sleep(std::time::Duration::from_millis(30));
                 let clip = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
                 let _ = winutil::paste(&text::expand_vars(&snippet, &clip), keep);
@@ -1391,7 +1404,7 @@ fn state_json(core: &Core) -> Value {
     json!({
         "settings": core.s(), "has_key": !core.key().is_empty(), "keys": keys,
         "browser": browser, "version": env!("CARGO_PKG_VERSION"),
-        "mics": audio::list_inputs(), "autostart": winutil::autostart_enabled(),
+        "mics": audio::list_inputs(), "autostart": winutil::autostart_enabled(), "perms": winutil::permissions(),
     })
 }
 
@@ -1617,6 +1630,19 @@ async fn dashboard(app: &AppHandle, core: &CoreRef, cmd: &str, args: &Value) -> 
             island_fit(&app, &core, args["h"].as_f64().unwrap_or(120.0));
             Ok(Value::Null)
         }
+        "update_status" => Ok(json!(updates::status(app))),
+        "update_check" => {
+            updates::check(app).await;
+            Ok(json!(updates::status(app)))
+        }
+        "update_install" => {
+            updates::install(app, true)?;
+            Ok(Value::Null)
+        }
+        "permission" => {
+            winutil::ask_permission(args["kind"].as_str().unwrap_or(""));
+            Ok(Value::Null)
+        }
         "codex_status" => {
             let st = tauri::async_runtime::spawn_blocking(codex::login_status).await.unwrap_or_else(|_| "unknown".into());
             let plan = if st == "chatgpt" { tauri::async_runtime::spawn_blocking(|| codex::client().map(|c| c.plan.lock().unwrap().clone())).await.ok().and_then(|r| r.ok()).unwrap_or_default() } else { String::new() };
@@ -1625,7 +1651,7 @@ async fn dashboard(app: &AppHandle, core: &CoreRef, cmd: &str, args: &Value) -> 
         "codex_login" => {
             // открыть терминал с `codex login` — вход делает сам пользователь в браузере
             let exe = codex::find().ok_or(codex::INSTALL_HINT)?;
-            std::process::Command::new("cmd").args(["/C", "start", "Codex login", "cmd", "/K"]).arg(format!("\"{}\" login", exe.display())).spawn().map_err(|e| e.to_string())?;
+            winutil::open_terminal(&exe, "login")?;
             Ok(Value::Null)
         }
         "reminder_delete" => {
@@ -1759,10 +1785,10 @@ async fn tokio_sleep(ms: u64) {
 fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
     use tauri::tray::TrayIconBuilder;
     let s = core.s();
-    let title = MenuItem::with_id(app, "title", format!("Voxly · {}", s.hotkeys.dictate), false, None::<&str>)?;
+    let title = MenuItem::with_id(app, "title", format!("Voxly · {}", hook::label(&s.hotkeys.dictate)), false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open Voxly", true, None::<&str>)?;
     let copy = MenuItem::with_id(app, "copy", "Copy last text", true, None::<&str>)?;
-    let mut mic_items = vec![("".to_string(), CheckMenuItem::with_id(app, "mic:", "Default (Windows)", true, s.microphone.is_empty(), None::<&str>)?)];
+    let mut mic_items = vec![("".to_string(), CheckMenuItem::with_id(app, "mic:", "System default", true, s.microphone.is_empty(), None::<&str>)?)];
     for (i, name) in audio::list_inputs().into_iter().enumerate() {
         let on = s.microphone == name;
         mic_items.push((name.clone(), CheckMenuItem::with_id(app, format!("mic:{i}"), &name, true, on, None::<&str>)?));
@@ -1770,17 +1796,19 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
     let mic_refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = mic_items.iter().map(|(_, m)| m as &dyn tauri::menu::IsMenuItem<Wry>).collect();
     let mics = Submenu::with_items(app, "Microphone", true, &mic_refs)?;
     let sounds = CheckMenuItem::with_id(app, "sounds", "Start and stop sounds", true, s.sounds, None::<&str>)?;
-    let auto = CheckMenuItem::with_id(app, "autostart", "Start with Windows", true, winutil::autostart_enabled(), None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, "autostart", "Launch at startup", true, winutil::autostart_enabled(), None::<&str>)?;
     let key = MenuItem::with_id(app, "key", if core.key().is_empty() { "Paste Groq key from clipboard" } else { "Replace Groq key from clipboard" }, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Voxly", true, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update", "Up to date", false, None::<&str>)?;
+    app.manage(TrayUpdate(update.clone()));
     let sep = || PredefinedMenuItem::separator(app);
-    let menu = Menu::with_items(app, &[&title, &open, &sep()?, &copy, &mics, &sounds, &auto, &key, &sep()?, &quit])?;
+    let menu = Menu::with_items(app, &[&title, &open, &sep()?, &copy, &mics, &sounds, &auto, &key, &sep()?, &update, &quit])?;
     *core.mics.lock().unwrap() = mic_items;
 
     let core = core.clone();
     TrayIconBuilder::with_id("tray")
         .icon(app.default_window_icon().unwrap().clone())
-        .tooltip("Voxly — hold Right Alt and speak")
+        .tooltip(format!("Voxly — hold {} and speak", hook::label(&s.hotkeys.dictate)))
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, e| {
@@ -1788,6 +1816,11 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
             match id {
                 "quit" => app.exit(0),
                 "open" => open_main(app, ""),
+                "update" => {
+                    if let Err(e) = updates::install(app, true) {
+                        flash_error(app, &core, &e);
+                    }
+                }
                 "copy" => match core.last_text() {
                     Some(t) => {
                         let _ = winutil::copy_text(&t);
@@ -1811,7 +1844,7 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
                             Ok(()) => {
                                 core.set_key("groq", k);
                                 let _ = arboard::Clipboard::new().and_then(|mut c| c.clear());
-                                flash(app, &core, "info", "Groq key saved to Credential Manager", 2000);
+                                flash(app, &core, "info", "Groq key saved", 2000);
                             }
                             Err(e) => flash_error(app, &core, &e),
                         }
@@ -1835,8 +1868,27 @@ fn build_tray(app: &tauri::App, core: &CoreRef) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Пункт меню «Restart to update», активен после загрузки новой версии.
+struct TrayUpdate(MenuItem<Wry>);
+
+pub(crate) fn tray_update(app: &AppHandle, version: &str) {
+    if let Some(t) = app.try_state::<TrayUpdate>() {
+        let _ = t.0.set_text(format!("Restart to update to {version}"));
+        let _ = t.0.set_enabled(true);
+    }
+}
+
+/// macOS: значок в Dock есть, только пока открыто главное окно.
+fn dock(app: &AppHandle, on: bool) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(if on { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory });
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, on);
+}
+
 fn open_main(app: &AppHandle, page: &str) {
     if let Some(w) = app.get_webview_window("main") {
+        dock(app, true);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -1862,10 +1914,23 @@ pub fn run() {
                 if w.label() == "main" {
                     api.prevent_close();
                     let _ = w.hide();
+                    dock(w.app_handle(), false);
                 }
             }
         })
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                winutil::extend_path();
+                if let Some(w) = app.get_webview_window("main") {
+                    // родные кнопки окна вместо нарисованных
+                    let _ = w.set_decorations(true);
+                    let _ = w.set_title_bar_style(tauri::TitleBarStyle::Overlay);
+                    let _ = w.set_title("");
+                }
+            }
             let dir = app.path().app_data_dir().expect("app data dir");
             let mut settings: Settings = Core::load(&dir, "settings.json");
             let old_key = settings.migrate();
@@ -1954,6 +2019,13 @@ pub fn run() {
             start_reminders(app.handle().clone(), core.clone());
             ext::start_clipboard_watch(core.dir.clone());
             sys::start_awake_thread();
+            {
+                let (core, app_h) = (core.clone(), app.handle().clone());
+                updates::start(app.handle(), move || {
+                    let quiet = *core.phase.lock().unwrap() == Phase::Idle && !core.agent_busy.load(Ordering::Relaxed);
+                    quiet && !app_h.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+                });
+            }
 
             // мозг агента: план ChatGPT через Codex CLI, если пользователь вошёл и сам не выбрал другого провайдера
             {
@@ -1988,17 +2060,23 @@ pub fn run() {
                 if std::env::args().any(|a| a == "--autostart") || first {
                     overlay(&app_h, &core2, "hidden", "", false, "dictate");
                 } else {
-                    flash(&app_h, &core2, "info", "Voxly is ready · hold Right Alt", 2200);
+                    flash(&app_h, &core2, "info", &format!("Voxly is ready · hold {}", hook::label(&core2.s().hotkeys.dictate)), 2200);
                 }
             });
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, ev| {
-            if let tauri::RunEvent::Exit = ev {
+        .run(|app, ev| match ev {
+            tauri::RunEvent::Exit => {
                 codex::shutdown();
+                if let Err(e) = updates::install(app, false) {
+                    log::log(&format!("update: {e}"));
+                }
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => open_main(app, ""),
+            _ => {}
         });
 }
 

@@ -1,5 +1,5 @@
 //! Веб для агента: поиск (DuckDuckGo → Bing), текст страницы, субтитры YouTube (yt-dlp).
-use std::os::windows::process::CommandExt;
+use crate::apps::Quiet;
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
@@ -288,7 +288,7 @@ pub fn youtube_transcript(url: &str, max: usize) -> Result<String, String> {
         .args(["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "ru.*,en.*,de.*,ru,en,de", "--sub-format", "vtt", "--no-playlist", "-o"])
         .arg(dir.join("v.%(ext)s"))
         .arg(url)
-        .creation_flags(0x0800_0000)
+        .quiet()
         .output()
         .map_err(|e| format!("yt-dlp не найден: {e}"))?;
     let mut best: Option<std::path::PathBuf> = None;

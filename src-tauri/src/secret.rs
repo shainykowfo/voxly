@@ -1,7 +1,5 @@
-//! Ключи провайдеров — только в Windows Credential Manager (Generic credential «Voxly/<provider>»).
+//! Ключи провайдеров — только в Windows Credential Manager или macOS Keychain (запись «Voxly/<provider>»).
 //! Никогда не логируются. Groq — «Voxly/groq» (совместимо с 0.2).
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::Security::Credentials::*;
 
 pub const PROVIDERS: &[&str] = &["groq", "openrouter", "openai", "anthropic", "gemini", "ollama"];
 
@@ -14,54 +12,21 @@ fn target_of(provider: &str) -> Option<String> {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+#[cfg_attr(windows, path = "win/secret.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/secret.rs")]
+mod os;
 
 pub fn read(provider: &str) -> Option<String> {
-    let target = wide(&target_of(provider)?);
-    unsafe {
-        let mut p: *mut CREDENTIALW = std::ptr::null_mut();
-        if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut p) == 0 || p.is_null() {
-            return None;
-        }
-        let c = &*p;
-        let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-        let s = String::from_utf8_lossy(blob).trim().to_string();
-        CredFree(p as *const _);
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
-    }
+    os::read(&target_of(provider)?).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 pub fn write(provider: &str, key: &str) -> Result<(), String> {
-    let target = wide(&target_of(provider).ok_or("Unknown provider")?);
-    let user = wide("voxly");
-    let blob = key.trim().as_bytes().to_vec();
-    unsafe {
-        let mut c: CREDENTIALW = std::mem::zeroed();
-        c.Type = CRED_TYPE_GENERIC;
-        c.TargetName = target.as_ptr() as *mut u16;
-        c.UserName = user.as_ptr() as *mut u16;
-        c.CredentialBlobSize = blob.len() as u32;
-        c.CredentialBlob = blob.as_ptr() as *mut u8;
-        c.Persist = CRED_PERSIST_LOCAL_MACHINE;
-        c.LastWritten = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-        if CredWriteW(&c, 0) == 0 {
-            return Err(format!("Credential Manager write failed ({})", windows_sys::Win32::Foundation::GetLastError()));
-        }
-    }
-    Ok(())
+    os::write(&target_of(provider).ok_or("Unknown provider")?, key.trim())
 }
 
 pub fn delete(provider: &str) {
-    let Some(p) = target_of(provider) else { return };
-    let target = wide(&p);
-    unsafe {
-        CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
+    if let Some(t) = target_of(provider) {
+        os::delete(&t);
     }
 }
 

@@ -156,7 +156,7 @@ fn tool_defs(ctx: &Ctx, mcp: &[(String, Value)]) -> Vec<ToolDef> {
         t("open_path", "Open a file or folder. Known folders: Downloads, Documents, Desktop, Pictures, Videos, Music.", json!({"path": s("Path or folder name")}), &["path"]),
         t("find_files", "Find files by words in the file name in the user's folders. Newest first, with path, date and size.", json!({"query": s("Words in the file name"), "folder": s("Optional folder: Downloads, Documents, Desktop or a path")}), &["query"]),
         t("web_search", "Search the web and read the top pages. Use for facts, news, prices, weather. Cite the sources.", json!({"query": s("Search query")}), &["query"]),
-        t("remind", "Set a reminder shown as a Windows notification.", json!({"text": s("What to remind"), "in_minutes": {"type": "number", "description": "Minutes from now"}, "at": s("Or a local time HH:MM today/tomorrow")}), &["text"]),
+        t("remind", "Set a reminder shown as a system notification.", json!({"text": s("What to remind"), "in_minutes": {"type": "number", "description": "Minutes from now"}, "at": s("Or a local time HH:MM today/tomorrow")}), &["text"]),
         t("note", "Create a Markdown note in the user's Obsidian vault.", json!({"title": s("Note title"), "text": s("Markdown body")}), &["title", "text"]),
         t("insert_text", "Paste text into the window that was active when the user spoke.", json!({"text": s("Text to insert")}), &["text"]),
         t("press_keys", "Press keys in the active window, e.g. 'ctrl+t', 'alt+tab', 'enter'. Several separated by spaces. Enter/Delete/Alt+F4/close-style combos ask the user first.", json!({"keys": s("Key combos")}), &["keys"]),
@@ -182,17 +182,19 @@ fn tool_defs(ctx: &Ctx, mcp: &[(String, Value)]) -> Vec<ToolDef> {
     v
 }
 
+const MAC: bool = cfg!(target_os = "macos");
+
 fn system_prompt(ctx: &Ctx) -> String {
     let now = chrono::Local::now();
     let sel = ctx.selection.as_deref().map(|s| format!("\nSelected text in that window:\n\"\"\"\n{}\n\"\"\"", s.chars().take(4000).collect::<String>())).unwrap_or_default();
     let max_steps = ctx.settings.agent.max_steps.clamp(1, 50);
     format!(
-        "You are Voxly, a voice assistant with eyes and hands on the user's Windows PC. The user spoke a request; do it with the tools, then reply.\n\
+        "You are Voxly, a voice assistant with eyes and hands on the user's {pc}. The user spoke a request; do it with the tools, then reply.\n\
          Now: {} ({}). User languages: {}.\n\
          Active window when the user spoke: {} — \"{}\".{}\n\
          \n\
          Work in a loop: look -> act -> check.\n\
-         - LOOK: a fresh screen snapshot is attached before every step: a table of the active window's UI Automation elements, `#id role \"name\" = \"value\" @x,y WxH [invoke|value]` — @x,y is the element centre in screen pixels. Read it before deciding. Call read_ui to get the table again as a tool result after the view changed outside your tools.\n\
+         - LOOK: a fresh screen snapshot is attached before every step: a table of the active window's accessibility elements, `#id role \"name\" = \"value\" @x,y WxH [invoke|value]` — @x,y is the element centre in screen {px}. Read it before deciding. Call read_ui to get the table again as a tool result after the view changed outside your tools.\n\
          - ACT: prefer element_id from the newest table (click with element_id, type with element_id). Use x,y only when there is no suitable element or from a screenshot. Mouse: click (left/right/middle, double), scroll (element_id or x,y; omit to scroll at the centre of the active window; read the fresh table to confirm the page moved), drag (scrollbars, sliders, text selection, moving items), press_keys for shortcuts. Every action returns a fresh table — read it.\n\
          - CHECK: after every action look at the fresh table and confirm the goal was reached (the page loaded, the chat is open, the text is in the field). If the action returned stale_target, call read_ui and use the new ids. If the screen changed a lot (new window or page), decide from the new table.\n\
          - Work efficiently: at most {} tool calls; stop and answer when the goal is done or blocked.\n\
@@ -201,13 +203,13 @@ fn system_prompt(ctx: &Ctx) -> String {
          Tickers: speech recognition may garble them — «МНК», «эм-эн-кью» mean MNQ. Write MNQ, NQ, ES, MES correctly. TradingView charts: https://www.tradingview.com/chart/?symbol=MNQ1! (also NQ1!, ES1!, MES1!). Never invent URLs or domains: open only links from web_search results or well-known sites (tradingview.com, google.com, github.com …).\n\
          Browser tabs: you cannot see tabs unless you call browser_tabs. Never close tabs or windows blindly. To close other tabs: browser_tabs, find or open the tab to keep, then browser_close with keep_ids / keep_url_contains (the user confirms the tab list first). Without the DevTools port browser_tabs and browser_close still work from the tab strip (titles only): open the page with open_url, then browser_close with keep_title_contains (e.g. MNQ).\n\
          Messages (Telegram, WhatsApp…): open the app, find the chat with the app's search field (type the contact or chat name, then click the matching result), click the message input and type the text. Send (press enter) ONLY if the user asked to send; if they said not to send («не отправляй», «nicht senden», «don't send») or only asked to write/draft/prepare, leave the text in the input field and say it is ready. If they ask for several languages or variants, write them as separate lines (\\n) in one message. Before Enter the user sees a card with App, To and Message. Never press Enter before the text is in the input field.\n\
-         Windows know-how: open apps with open_app (it brings the app to the front), websites with open_url/browser_open (they open in the default browser: {}). Esc closes popups and menus; Ctrl+L focuses a browser's address bar; Ctrl+F finds on a page. In chat apps (Telegram, WhatsApp, Slack…) the chat search field is at the top of the chat list (named Search): click it or type into it, type the contact or chat name, then click the matching chat in the results and check the window title / header shows that chat. The message box is an edit like «Write a message…».\n\
+         {know}: open apps with open_app (it brings the app to the front), websites with open_url/browser_open (they open in the default browser: {}). Esc closes popups and menus; {cmd}+L focuses a browser's address bar; {cmd}+F finds on a page. In chat apps (Telegram, WhatsApp, Slack…) the chat search field is at the top of the chat list (named Search): click it or type into it, type the contact or chat name, then click the matching chat in the results and check the window title / header shows that chat. The message box is an edit like «Write a message…».\n\
          Understand the intent, do exactly that — not less, not more. «Напиши на 3 языках привет» = one greeting in three languages (e.g. Hallo / Hello / Привет), each on its own line. A name that sounds like a contact («Анне», «Janina») is a chat to find, not text to type.\n\
          Files: find_files searches by name and shows path, date and size. \"Last week\" / «за прошлую неделю» means the date range relative to Now; pick the right PDF (invoice: Invoice/Rechnung/счёт/счет/фактура) dated in that range and open it with open_path.\n\
          \n\
          Safety:\n\
          - Never send, submit, buy, pay, delete, close or change settings unless the user's request clearly asks for it.\n\
-         - Clicks on Send/Delete/Buy/Confirm/Checkout-style buttons and press_keys Enter/Delete/Alt+F4 ask the user for confirmation. If the user declines, stop that action and say so — never retry it another way.\n\
+         - Clicks on Send/Delete/Buy/Confirm/Checkout-style buttons and press_keys Enter/Delete/{quit} ask the user for confirmation. If the user declines, stop that action and say so — never retry it another way.\n\
          - Never type passwords, card numbers or one-time codes. Password fields are marked; do not touch them.\n\
          - For facts that may change (news, prices, weather, schedules) use web_search and name the sources.\n\
          - If the request is just a question you can answer directly, answer without tools.\n\
@@ -219,7 +221,12 @@ fn system_prompt(ctx: &Ctx) -> String {
         ctx.fg.title.chars().take(140).collect::<String>(),
         sel,
         max_steps,
-        { let b = crate::winutil::default_browser(); if b.is_empty() { "unknown".to_string() } else { b } }
+        { let b = crate::winutil::default_browser(); if b.is_empty() { "unknown".to_string() } else { b } },
+        pc = if MAC { "Mac (macOS)" } else { "Windows PC" },
+        px = if MAC { "points" } else { "pixels" },
+        know = if MAC { "macOS know-how (shortcuts use cmd, not ctrl: cmd+c, cmd+w, cmd+space)" } else { "Windows know-how" },
+        cmd = if MAC { "Cmd" } else { "Ctrl" },
+        quit = if MAC { "Cmd+Q" } else { "Alt+F4" },
     )
 }
 
@@ -369,8 +376,10 @@ fn label(name: &str, a: &Value) -> String {
 fn risky_keys(keys: &str) -> bool {
     let k = keys.to_lowercase();
     k.split_whitespace().any(|c| {
-        let mods = c.contains("ctrl") || c.contains("alt") || c.contains("win");
-        c.split('+').any(|p| matches!(p, "enter" | "return" | "delete" | "del" | "f4")) || (mods && c.split('+').any(|p| matches!(p, "w" | "q" | "x" | "z")))
+        let mods = ["ctrl", "control", "strg", "alt", "option", "win", "cmd", "command", "meta", "super"].iter().any(|m| c.contains(m));
+        // Cmd+Backspace в macOS удаляет файлы и строки
+        let mac_delete = MAC && mods && c.split('+').any(|p| matches!(p, "backspace" | "back"));
+        c.split('+').any(|p| matches!(p, "enter" | "return" | "delete" | "del" | "f4")) || mac_delete || (mods && c.split('+').any(|p| matches!(p, "w" | "q" | "x" | "z")))
     })
 }
 
@@ -979,7 +988,7 @@ async fn screen_msg(ctx: &Ctx, provider: &str, model: &str) -> Msg {
 
 fn is_browser(exe: &str) -> bool {
     let e = exe.to_lowercase();
-    ["brave", "chrome", "msedge", "firefox", "opera", "vivaldi", "arc", "chromium", "yandex"].iter().any(|b| e.trim_end_matches(".exe") == *b || e.starts_with(b))
+    ["brave", "chrome", "msedge", "firefox", "opera", "vivaldi", "arc", "chromium", "yandex", "safari"].iter().any(|b| e.trim_end_matches(".exe") == *b || e.starts_with(b))
 }
 
 /// Мгновенные команды без модели (идея Freefall, instant.py): «прокрути вниз», «следующая вкладка»,

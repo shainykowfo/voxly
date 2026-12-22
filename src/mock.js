@@ -34,7 +34,7 @@ if (!window.__TAURI__) {
   const days = Array.from({ length: 14 }, (_, i) => ({ d: new Date(now - (13 - i) * D).toISOString().slice(0, 10), w: [0, 120, 340, 0, 80, 410, 260, 0, 0, 190, 520, 300, 610, 240][i] }));
   const keys = { groq: true, openrouter: false, openai: false, anthropic: false, gemini: false, ollama: true };
   if (qs.get("onboard") === "1") { settings.onboarded = false; keys.groq = false; }
-  const state = () => ({ settings: structuredClone(settings), has_key: keys.groq, keys: { ...keys }, browser: qs.get("cdp") === "off" ? null : { name: "Brave", port: 9222 }, version: "0.3.2", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true });
+  const state = () => ({ settings: structuredClone(settings), has_key: keys.groq, keys: { ...keys }, browser: qs.get("cdp") === "off" ? null : { name: "Brave", port: 9222 }, version: "0.3.3", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true, perms: qs.get("perms") === "off" ? { accessibility: false, screen: false } : null });
   const listeners = {};
   window.MOCK_ON = (ev, fn) => ((listeners[ev] ||= []).push(fn));
   window.MOCK = async (cmd, a) => {
@@ -50,6 +50,7 @@ if (!window.__TAURI__) {
         { id: 2, ts: now - 3 * H, prompt: "What changed in Rust 1.100?", status: "done", steps: [{ label: "Search the web: Rust 1.100 release notes", status: "ok", detail: "" }], answer: "Rust 1.100 stabilises async closures in traits and speeds up incremental builds. Sources: releases.rs, blog.rust-lang.org.", sources: [], app: "brave.exe", ms: 3400 },
         { id: 3, ts: now - 26 * H, prompt: "Close Notepad", status: "done", steps: [{ label: "close Notepad", status: "skip", detail: "The user declined" }], answer: "Okay, I left Notepad open.", sources: [], app: "Notepad.exe", ms: 900 }] };
       case "ext_state": return { awake: { mode: "until18", until: new Date().setHours(18, 0, 0, 0), label: "Keeping awake until 18:00" }, colors: ["#7CF0A6", "#0C0D0E", "#FF5F57", "#5B8CFF", "#F4F4F2", "#FFBD5C"], clips: 214 };
+      case "update_status": return { enabled: true, current: "0.3.3", state: qs.get("upd") || "latest", version: "0.3.4", error: null };
       case "clips": return [];
       case "processes": return [];
       case "icon": return "";

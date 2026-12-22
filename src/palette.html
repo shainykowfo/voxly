@@ -155,11 +155,12 @@
   async function doEnd() { const p = confirming; closeConfirm(); try { await call("process_kill", { name: p.name }); } catch (e) { } setTimeout(loadProcs, 400); }
 
   // ---------- shell ----------
+  const MOD = /Macintosh/.test(navigator.userAgent) ? "⌘" : "Ctrl";
   function drawBar() {
     if (mode === "clipboard") {
-      $("bar").innerHTML = `<span><b>Clipboard history</b> · ${items.length} items</span><span class="sp"></span><span>${enterAction === "paste" ? "Paste" : "Copy"}<kbd>↵</kbd></span><span>${enterAction === "paste" ? "Copy" : "Paste"}<kbd>Ctrl ↵</kbd></span><span>Delete<kbd>Ctrl ⌫</kbd></span><span>Close<kbd>Esc</kbd></span>`;
+      $("bar").innerHTML = `<span><b>Clipboard history</b> · ${items.length} items</span><span class="sp"></span><span>${enterAction === "paste" ? "Paste" : "Copy"}<kbd>↵</kbd></span><span>${enterAction === "paste" ? "Copy" : "Paste"}<kbd>${MOD} ↵</kbd></span><span>Delete<kbd>${MOD} ⌫</kbd></span><span>Close<kbd>Esc</kbd></span>`;
     } else {
-      $("bar").innerHTML = `<span><b>Processes</b> · updates every 2 s</span><span class="sp"></span><span>End<kbd>Ctrl ⌫</kbd></span><span>Sort<kbd>Tab</kbd></span><span>Close<kbd>Esc</kbd></span>`;
+      $("bar").innerHTML = `<span><b>Processes</b> · updates every 2 s</span><span class="sp"></span><span>End<kbd>${MOD} ⌫</kbd></span><span>Sort<kbd>Tab</kbd></span><span>Close<kbd>Esc</kbd></span>`;
     }
   }
   function drawFilters() {
@@ -187,8 +188,8 @@
     if (e.key === "Escape") { e.preventDefault(); hide(); }
     else if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
-    else if (e.key === "Enter" && mode === "clipboard") { e.preventDefault(); const paste = enterAction === "paste"; use(e.ctrlKey ? !paste : paste); }
-    else if (e.key === "Backspace" && e.ctrlKey) { e.preventDefault(); mode === "clipboard" ? del() : askEnd(); }
+    else if (e.key === "Enter" && mode === "clipboard") { e.preventDefault(); const paste = enterAction === "paste"; use(e.ctrlKey || e.metaKey ? !paste : paste); }
+    else if (e.key === "Backspace" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); mode === "clipboard" ? del() : askEnd(); }
     else if (e.key === "Tab" && mode === "processes") { e.preventDefault(); sort = sort === "cpu" ? "mem" : "cpu"; loadProcs(); }
   });
   window.addEventListener("blur", () => setTimeout(() => { if (!document.hasFocus()) hide(); }, 120));
