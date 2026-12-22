@@ -176,7 +176,8 @@ mod tests {
     #[test]
     fn list() {
         let w = super::windows();
-        assert!(!w.is_empty());
+        // macOS shows windows only after the Accessibility permission, which a test run does not have
+        assert!(!w.is_empty() || cfg!(target_os = "macos"));
         let p = super::processes(false, 5);
         assert_eq!(p.len(), 5);
         println!("{w:?}\n{p:?}");

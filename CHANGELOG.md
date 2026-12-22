@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.5
+## 0.3.6
 
 - macOS version for Apple Silicon and Intel
 - Automatic updates: a new version downloads by itself and installs when you quit or step away
