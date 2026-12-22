@@ -1,4 +1,4 @@
-//! Перехват клавиатуры и мыши в macOS: CGEventTap. Нужен доступ «Универсальный доступ» (Accessibility).
+//! Перехват клавиатуры в macOS: CGEventTap. Нужен доступ «Универсальный доступ» (Accessibility).
 use super::*;
 use crate::input::{vk_of_mac, OWN};
 use crate::mac::*;
@@ -9,9 +9,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32};
 
 const LDOWN: u32 = 1;
-const LUP: u32 = 2;
 const RDOWN: u32 = 3;
-const RUP: u32 = 4;
 const KEYDOWN: u32 = 10;
 const KEYUP: u32 = 11;
 const FLAGS: u32 = 12;
@@ -25,8 +23,18 @@ const MODS: [(u64, u16); 8] = [(0x1, VK_LCONTROL), (0x2000, VK_RCONTROL), (0x20,
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static HELD: AtomicU32 = AtomicU32::new(0);
 static TARGET: AtomicI64 = AtomicI64::new(0);
-static SWALLOW_LUP: AtomicBool = AtomicBool::new(false);
-static SWALLOW_RUP: AtomicBool = AtomicBool::new(false);
+
+/// Модификаторы сверяются по флагам в каждом событии, обычные клавиши система не теряет.
+#[cfg(not(test))]
+pub fn is_down(vk: u16) -> bool {
+    MODS.iter().position(|(_, m)| *m == vk).is_none_or(|i| HELD.load(Ordering::Relaxed) & (1 << i) != 0)
+}
+#[cfg(test)]
+pub static TEST_UP: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub fn is_down(_vk: u16) -> bool {
+    !TEST_UP.load(Ordering::Relaxed)
+}
 
 /// Кому идёт набор: процесс — получатель события.
 pub fn typing_window() -> isize {
@@ -79,26 +87,9 @@ unsafe fn on_event(kind: u32, ev: EventRef) -> bool {
             eat
         }
         LDOWN | RDOWN | MDOWN => {
-            if let Ok(mut g) = ST.lock() {
-                if let Some(st) = g.as_mut() {
-                    st.word.clear(); // клик перенёс каретку — слово для сниппета сбрасываем
-                }
-            }
-            if kind != MDOWN && PICKING.swap(false, Ordering::Relaxed) {
-                if kind == LDOWN {
-                    let p = CGEventGetLocation(ev);
-                    SWALLOW_LUP.store(true, Ordering::Relaxed);
-                    send(HotEvent::Pick(Some((p.x as i32, p.y as i32))));
-                } else {
-                    SWALLOW_RUP.store(true, Ordering::Relaxed);
-                    send(HotEvent::Pick(None));
-                }
-                return true;
-            }
+            clicked();
             false
         }
-        LUP => SWALLOW_LUP.swap(false, Ordering::Relaxed),
-        RUP => SWALLOW_RUP.swap(false, Ordering::Relaxed),
         _ => false,
     }
 }
@@ -124,7 +115,7 @@ pub fn start(tx: Sender<HotEvent>) {
     std::thread::Builder::new()
         .name("hooks".into())
         .spawn(|| unsafe {
-            let mask = [LDOWN, LUP, RDOWN, RUP, KEYDOWN, KEYUP, FLAGS, MDOWN].iter().fold(0u64, |m, k| m | 1 << k);
+            let mask = [LDOWN, RDOWN, KEYDOWN, KEYUP, FLAGS, MDOWN].iter().fold(0u64, |m, k| m | 1 << k);
             let mut asked = false;
             loop {
                 let port = if trusted(false) { CGEventTapCreate(1, 0, 0, mask, callback, std::ptr::null_mut()) } else { std::ptr::null_mut() };

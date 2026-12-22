@@ -1,61 +1,66 @@
-// Browser preview only (no window.__TAURI__): sample data so the dashboard can be designed and screenshotted.
+// Browser preview only (no window.__TAURI__): made-up data, so the window can be designed and photographed.
 if (!window.__TAURI__) {
-  const now = Date.now(), H = 3600e3, D = 86400e3;
-  const styles = [
-    { id: "default", name: "All apps", icon: "", enabled: true, polish: true, prompt: "Clean up the dictation: remove filler words and false starts, fix grammar, spelling and punctuation. Keep the speaker's own words and meaning.", apps: [], sites: [] },
-    { id: "code", name: "Code", icon: "", enabled: true, polish: true, prompt: "The text is a prompt for a coding tool or terminal. Keep technical terms exact and wrap identifiers in backticks.", apps: ["Cursor.exe", "Code.exe", "Claude.exe", "WindowsTerminal.exe"], sites: ["GitHub"] },
-    { id: "chat", name: "Chat", icon: "", enabled: true, polish: true, prompt: "Casual chat message. Keep it short and natural, light punctuation.", apps: ["Telegram.exe", "WhatsApp.exe", "slack.exe", "Discord.exe"], sites: ["WhatsApp", "Telegram"] },
-    { id: "email", name: "Email", icon: "", enabled: true, polish: true, prompt: "Formal email. Complete sentences, polished punctuation and paragraphs.", apps: ["OUTLOOK.EXE", "olk.exe"], sites: ["Gmail", "Outlook"] },
-    { id: "notes", name: "Notes", icon: "", enabled: true, polish: true, prompt: "Notes in Markdown for Obsidian or Notion. Use bullets for enumerations.", apps: ["Obsidian.exe", "Notion.exe"], sites: ["Notion"] },
+  const qs = new URLSearchParams(location.search), has = (k) => qs.get(k) === "1";
+  const now = Date.now(), H = 3600e3;
+  const style = (id, name, prompt, apps, sites) => ({ id, name, icon: "", enabled: true, polish: true, prompt, apps, sites });
+  const defaults = () => ({
+    version: 5, onboarded: true, hotkeys: { dictate: "RAlt", handsfree: "RAlt+Space", paste_last: "" }, toggle_trigger: "double", enter_stops: true, languages: ["ru", "de", "en"], language_lock: "", stt_model: "auto",
+    polish: true, letters: true, microphone: "", autostart: true, sounds: true, pill_position: "bottom", pill_idle: true, keep_clipboard: true, paste_to_start: true, theme: qs.get("theme") || "dark", store_history: qs.get("history") !== "off", store_audio: false, retention_days: 0,
+    styles: [
+      style("default", "Everywhere else", "Any text field. Neutral, complete sentences with full punctuation.", [], []),
+      style("ai", "AI chats", "A request to an AI assistant. Full punctuation and clear paragraphs. Keep every detail, number, condition and question exactly as meant.", ["claude.exe", "chatgpt.exe", "perplexity.exe"], ["claude", "chatgpt", "gemini"]),
+      style("chat", "Messages", "A chat message to a person. Short and natural, light punctuation, no period after the last sentence.", ["telegram.exe", "whatsapp.exe", "slack.exe", "discord.exe"], ["telegram", "whatsapp"]),
+      style("email", "Email", "An email. Complete, polite sentences in paragraphs.", ["outlook.exe", "thunderbird.exe"], ["gmail", "outlook"]),
+      style("notes", "Notes", "Notes in Markdown.", ["obsidian.exe", "notion.exe"], ["notion"]),
+      { ...style("code", "Code", "A message in a code editor or terminal.", ["code.exe", "cursor.exe", "windowsterminal.exe"], ["github"]), polish: false },
+    ],
+    dictionary: [["Voxly", ""], ["Groq", "grok"], ["PostgreSQL", "post gres"], ["Nguyen", ""], ["Kubernetes", "кубернетис"], ["Obsidian", ""]].map(([term, from]) => ({ term, from })),
+    snippets: [{ trigger: "my email", text: "hello@example.com" }, { trigger: "sign off", text: "Best regards,\nAlex" }], snippet_marker: "tab",
+  });
+  let settings = defaults(), key = !has("onboard"), nextId = 100;
+  if (has("onboard")) settings.onboarded = false;
+  const rows = has("empty") || has("onboard") ? [] : [
+    ["Outlook.exe", "Здравствуйте, Анна,\n\nпишу насчёт квартиры на Гартенштрассе. Свободна ли она ещё? Мог бы посмотреть её в пятницу после трёх.\n\nLiebe Grüße\nОлег", "Здравствуйте, Анна, э, пишу насчёт квартиры на Гартенштрассе, свободна ли она ещё, мог бы посмотреть её в четверг, нет, в пятницу после трёх. Либо грюсси, Олег", 0.2, "ru", { letter: true }],
+    ["Claude.exe", "Before we ship, check three things:\n1. The installer opens on a clean machine.\n2. Old settings survive the update.\n3. The release notes match what changed.", "before we ship check three things first the installer opens on a clean machine second old settings survive the update third the release notes match what changed", 0.6, "en"],
+    ["Telegram.exe", "Sure, let's talk tomorrow at ten. I'll send you the link", "sure lets talk tomorrow at uh ten ill send you the link", 1.1, "en"],
+    ["Chrome.exe", "", "", 1.6, "", { status: "error", error: "No connection to Groq. Check the internet", audio: true }],
+    ["Outlook.exe", "Sehr geehrte Frau Becker,\n\nvielen Dank für Ihre Nachricht. Die Rechnung schicke ich Ihnen bis Freitag.\n\nMit freundlichen Grüßen\nAlex Weber", "sehr geehrte frau becker vielen dank für ihre nachricht die rechnung schicke ich ihnen bis freitag mit freundlichen grüßen alex weber", 2.3, "de", { letter: true }],
+    ["Obsidian.exe", "- rewrite the onboarding\n- record a short demo\n- ask Mia about the logo", "rewrite the onboarding record a short demo ask mia about the logo", 3, "en"],
+    ["Telegram.exe", "Okay, got it, I'll do it tonight", "", 3.4, "en"], ["Claude.exe", "Объясни, почему тест падает только на macOS, и предложи самое простое исправление.", "", 3.9, "ru"], ["Slack.exe", "Danke, passt so. Ich schaue es mir nach dem Mittag an", "", 4.4, "de"], ["Code.exe", "Rename the function and keep the old name as an alias.", "", 4.9, "en"],
+    ["Telegram.exe", "Please send me the report by Friday", "", 26, "en"], ["Notion.exe", "Meeting moved to Thursday, same room.", "", 27, "en"], ["Chrome.exe", "hello@example.com", "my email", 28, "en", { kind: "snippet" }], ["Claude.exe", "Сравни эти два варианта и скажи, какой проще поддерживать.", "", 52, "ru"],
   ];
-  const settings = {
-    version: 2, onboarded: true, hotkeys: { dictate: "RAlt", handsfree: "RAlt+Space", command: "LCtrl+LAlt", agent: "LCtrl+LWin", paste_last: "", clipboard: "", color: "", awake: "", processes: "", tasks: "" },
-    toggle_trigger: "double", enter_stops: true, languages: ["ru", "de", "en"], language_lock: "", stt_model: "whisper-large-v3", llm_model: "openai/gpt-oss-20b", edit_model: "openai/gpt-oss-120b",
-    polish: true, microphone: "", autostart: true, sounds: true, pill_position: "bottom", pill_idle: true, keep_clipboard: true, paste_to_start: true, theme: (location.search.match(/theme=(\w+)/) || [])[1] || "dark",
-    store_history: true, store_audio: false, retention_days: 0, styles,
-    dictionary: [{ term: "Voxly", from: "" }, { term: "Groq", from: "grok" }, { term: "PostgreSQL", from: "post gres" }, { term: "Nguyen", from: "" }, { term: "Kubernetes", from: "" }, { term: "Obsidian", from: "" }],
-    snippets: [{ trigger: "my email", text: "hello@example.com" }, { trigger: "sign off", text: "Best regards,\nAlex" }, { trigger: "today", text: "{date}" }],
-    snippet_marker: "tab", agent: { provider: "groq", model: "openai/gpt-oss-120b", max_steps: 10, screenshot: false, notes_dir: "", mcp: [], disabled_tools: [] },
-    ext: { clipboard: false, clipboard_keep: "week", clipboard_enter: "paste", color: false, color_format: "hex", awake: false, processes: false },
-  };
-  const qs = new URLSearchParams(location.search);
-  if (qs.get("ext") === "on") Object.assign(settings.ext, { clipboard: true, color: true, awake: true }), Object.assign(settings.hotkeys, { clipboard: "LCtrl+LAlt+V", color: "LCtrl+LAlt+C" });
-
-  const H1 = [
-    ["Telegram.exe", "Sure, let's talk tomorrow at ten. I'll send you the link.", "sure lets talk tomorrow at ten ill send you the link", 0.3, "dictation"],
-    ["Claude.exe", "Refactor `hook.rs` so that every binding is parsed once and add a test for `RAlt+Space`.", "refactor hook rs so that every binding is parsed once and add a test for r alt plus space", 1.2, "dictation"],
-    ["OUTLOOK.EXE", "Sehr geehrte Frau Becker,\n\nvielen Dank für Ihre Nachricht. Die Rechnung schicke ich Ihnen bis Freitag.", "sehr geehrte frau becker vielen dank für ihre nachricht die rechnung schicke ich ihnen bis freitag", 2.5, "dictation"],
-    ["Code.exe", "Make the error message shorter and friendlier.", "", 4, "command"],
-    ["Obsidian.exe", "## Ideas for the week\n- rewrite the onboarding\n- record a short demo", "ideas for the week rewrite the onboarding record a short demo", 26, "dictation"],
-    ["Telegram.exe", "Okay, got it, I'll do it tonight.", "okay got it ill do it tonight", 27, "dictation"],
-    ["brave.exe", "Please send me the report by Friday.", "please send me the report by friday", 50, "dictation"],
-  ];
-  const history = H1.map(([app, text, raw, hAgo, kind], i) => ({ id: i + 1, ts: now - hAgo * H, kind, text, raw: raw || text, app, app_path: "", title: "", style: "", lang: "ru", words: text.split(/\s+/).length, duration_ms: 4200, latency_ms: 620 + i * 40, status: "ok", error: "" }));
-  const days = Array.from({ length: 14 }, (_, i) => ({ d: new Date(now - (13 - i) * D).toISOString().slice(0, 10), w: [0, 120, 340, 0, 80, 410, 260, 0, 0, 190, 520, 300, 610, 240][i] }));
-  const keys = { groq: true, openrouter: false, openai: false, anthropic: false, gemini: false, ollama: true };
-  if (qs.get("onboard") === "1") { settings.onboarded = false; keys.groq = false; }
-  const state = () => ({ settings: structuredClone(settings), has_key: keys.groq, keys: { ...keys }, browser: qs.get("cdp") === "off" ? null : { name: "Brave", port: 9222 }, version: "0.3.3", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true, perms: qs.get("perms") === "off" ? { accessibility: false, screen: false } : null });
-  const listeners = {};
-  window.MOCK_ON = (ev, fn) => ((listeners[ev] ||= []).push(fn));
+  const item = ([app, text, raw, h, lang, more = {}], i) => ({ id: i + 1, ts: now - h * H, kind: "dictation", text, raw: raw || text, app, app_path: "", style: "", lang, words: text ? text.split(/\s+/).length : 0, duration_ms: 1200 + text.length * 60, latency_ms: 560 + i * 37, status: "ok", error: "", audio: false, letter: false, edited: false, ...more });
+  let items = rows.map(item), trash = [];
+  if (has("many")) for (let i = 0; i < 400; i++) items.push({ ...item(rows[i % rows.length], i + 50), ts: now - (60 + i * 5) * H });
+  const lim = (model, left) => ({ model, left, limit: left === null ? null : 100 });
+  const state = () => ({
+    settings: structuredClone(settings), has_key: key, upgraded: has("news"), version: "0.5.0", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true, perms: has("noperm") ? { accessibility: false } : { accessibility: true }, dir: "C:\\Users\\you\\AppData\\Roaming\\Voxly",
+    limits: { listen: [lim("whisper-large-v3", has("low") ? 3 : 64), lim("whisper-large-v3-turbo", has("low") ? 0 : 88)], edit: [lim("qwen/qwen3.8-27b", 71), lim("openai/gpt-oss-120b", 97), lim("openai/gpt-oss-20b", null)] },
+  });
+  const listeners = {}, emit = (ev, x) => (listeners[ev] || []).forEach((f) => f(x));
+  const find = (id) => items.find((i) => i.id === id);
+  window.MOCK_ON = (ev, fn) => (listeners[ev] ||= []).push(fn);
   window.MOCK = async (cmd, a) => {
     switch (cmd) {
-      case "state": return state();
-      case "home": return { words: 18432, dictations: 812, saved_min: 312, wpm: 148, faster: 3.7, streak: 6, days, recent: history.slice(0, 6) };
-      case "settings_set": Object.assign(settings, structuredClone(a.settings)); return state();
-      case "key_set": if (a.provider && a.provider !== "ollama") keys[a.provider] = true; return { ok: true };
-      case "key_clear": if (a.provider) keys[a.provider] = false; return { ok: true };
-      case "history": return history.filter((i) => (!a.kind || i.kind === a.kind) && (!a.q || i.text.toLowerCase().includes(a.q.toLowerCase())));
-      case "tasks": return { busy: false, reminders: [{ at: now + 2 * H, text: "Call the dentist" }], tasks: [
-        { id: 1, ts: now - 0.4 * H, prompt: "Find the invoice PDF from last week and open it", status: "done", steps: [{ label: "Find files “invoice”", status: "ok", detail: "" }, { label: "Open invoice-2026-12.pdf", status: "ok", detail: "" }], answer: "Opened invoice-2026-12.pdf from Downloads.", sources: [], app: "explorer.exe", ms: 2100 },
-        { id: 2, ts: now - 3 * H, prompt: "What changed in Rust 1.100?", status: "done", steps: [{ label: "Search the web: Rust 1.100 release notes", status: "ok", detail: "" }], answer: "Rust 1.100 stabilises async closures in traits and speeds up incremental builds. Sources: releases.rs, blog.rust-lang.org.", sources: [], app: "brave.exe", ms: 3400 },
-        { id: 3, ts: now - 26 * H, prompt: "Close Notepad", status: "done", steps: [{ label: "close Notepad", status: "skip", detail: "The user declined" }], answer: "Okay, I left Notepad open.", sources: [], app: "Notepad.exe", ms: 900 }] };
-      case "ext_state": return { awake: { mode: "until18", until: new Date().setHours(18, 0, 0, 0), label: "Keeping awake until 18:00" }, colors: ["#7CF0A6", "#0C0D0E", "#FF5F57", "#5B8CFF", "#F4F4F2", "#FFBD5C"], clips: 214 };
-      case "update_status": return { enabled: true, current: "0.3.3", state: qs.get("upd") || "latest", version: "0.3.4", error: null };
-      case "clips": return [];
-      case "processes": return [];
-      case "icon": return "";
+      case "state": case "onboarded": case "settings_import": return state();
+      case "settings_set": { const h = a.settings.hotkeys; if (h.handsfree && h.handsfree === h.dictate) throw "Hands-free and Dictate use the same shortcut"; settings = structuredClone(a.settings); return state(); }
+      case "settings_reset": settings = defaults(); return state();
+      case "settings_export": return "C:\\Users\\you\\Downloads\\voxly-settings.json";
+      case "wipe": items = []; key = false; settings = { ...defaults(), onboarded: false }; return state();
+      case "key_set": if (!a.key.startsWith("gsk_")) throw "This doesn't look like a Groq key. It starts with gsk_"; key = true; return state();
+      case "key_clear": key = false; return state();
+      case "learn": settings.dictionary.unshift(a); return state();
+      case "home": { const t = new Date().setHours(0, 0, 0, 0), today = items.filter((i) => i.ts >= t && i.words); return { today: today.reduce((s, i) => s + i.words, 0), words: items.length ? 18432 : 0, saved_min: 312, day: today.map(({ id, ts, words }) => ({ id, ts, words })).reverse(), recent: items.slice(0, 30) }; }
+      case "history": { const q = (a.q || "").toLowerCase(), f = items.filter((i) => (i.text + i.raw + i.app).toLowerCase().includes(q)); return { total: items.length, found: f.length, items: structuredClone(f.slice(0, a.limit)) }; }
+      case "history_delete": trash = items; items = items.filter((i) => !a.ids.includes(i.id)); return null;
+      case "history_undo": items = trash; return null;
+      case "history_clear": items = []; return null;
+      case "history_fix": { const i = find(a.id); i.text = a.text; i.edited = true; return { item: { ...i }, learn: [{ from: "Гартенштрассе", term: "Gartenstraße" }] }; }
+      case "history_retry": Object.assign(find(a.id), { status: "ok", text: "Now it worked.", error: "", audio: false }); return find(a.id);
+      case "apps": return ["claude.exe", "telegram.exe", "figma.exe", "chrome.exe", "excel.exe"];
+      case "update_status": return { enabled: true, current: "0.5.0", state: qs.get("upd") || "latest", version: "0.5.1", error: null };
       case "mic_level": return Math.random() * 0.25;
-      case "capture_start": setTimeout(() => (listeners["hotkey-captured"] || []).forEach((f) => f("LCtrl+F9")), 900); return null;
+      case "capture_start": setTimeout(() => emit("hotkey-captured", qs.get("cap") || "LCtrl+F9"), 500); return null;
       default: return null;
     }
   };

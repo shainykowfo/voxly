@@ -1,4 +1,4 @@
-//! Системные вызовы macOS: события клавиатуры и мыши, список окон, дерево специальных возможностей (AX).
+//! Системные вызовы macOS: события клавиатуры, список окон, заголовок и фокус чужого окна (AX).
 #![allow(non_upper_case_globals, non_snake_case)]
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
@@ -39,7 +39,6 @@ pub const CONTROL: u64 = 0x40000;
 pub const OPTION: u64 = 0x80000;
 pub const COMMAND: u64 = 0x100000;
 
-pub const FIELD_CLICKS: u32 = 1;
 pub const FIELD_KEYCODE: u32 = 9;
 pub const FIELD_TARGET_PID: u32 = 40;
 pub const FIELD_USER: u32 = 42;
@@ -49,40 +48,28 @@ extern "C" {
     pub fn CGEventSourceCreate(state: i32) -> SourceRef;
     pub fn CGEventSourceFlagsState(state: i32) -> u64;
     pub fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
-    pub fn CGEventCreate(source: SourceRef) -> EventRef;
     pub fn CGEventCreateKeyboardEvent(source: SourceRef, key: u16, down: bool) -> EventRef;
-    pub fn CGEventCreateMouseEvent(source: SourceRef, kind: u32, at: Point, button: u32) -> EventRef;
-    pub fn CGEventCreateScrollWheelEvent2(source: SourceRef, units: u32, wheels: u32, w1: i32, w2: i32, w3: i32) -> EventRef;
     pub fn CGEventGetFlags(ev: EventRef) -> u64;
     pub fn CGEventSetFlags(ev: EventRef, flags: u64);
-    pub fn CGEventGetLocation(ev: EventRef) -> Point;
     pub fn CGEventGetIntegerValueField(ev: EventRef, field: u32) -> i64;
     pub fn CGEventSetIntegerValueField(ev: EventRef, field: u32, v: i64);
-    pub fn CGEventKeyboardSetUnicodeString(ev: EventRef, len: usize, s: *const u16);
     pub fn CGEventKeyboardGetUnicodeString(ev: EventRef, max: usize, len: *mut usize, s: *mut u16);
     pub fn CGEventPost(tap: u32, ev: EventRef);
     pub fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, cb: TapCallback, user: *mut c_void) -> CFMachPortRef;
     pub fn CGEventTapEnable(tap: CFMachPortRef, on: bool);
-    pub fn CGMainDisplayID() -> u32;
     pub fn CGDisplayBounds(id: u32) -> Rect;
     pub fn CGGetActiveDisplayList(max: u32, ids: *mut u32, n: *mut u32) -> i32;
-    pub fn CGPreflightScreenCaptureAccess() -> bool;
-    pub fn CGRequestScreenCaptureAccess() -> bool;
     fn CGWindowListCopyWindowInfo(option: u32, relative: u32) -> CFArrayRef;
 
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
-    fn AXUIElementCreateSystemWide() -> CFTypeRef;
     fn AXUIElementSetMessagingTimeout(el: CFTypeRef, secs: f32) -> i32;
     fn AXUIElementCopyAttributeValue(el: CFTypeRef, attr: CFStringRef, out: *mut CFTypeRef) -> i32;
-    fn AXUIElementCopyMultipleAttributeValues(el: CFTypeRef, attrs: CFArrayRef, options: u32, out: *mut CFArrayRef) -> i32;
     fn AXUIElementSetAttributeValue(el: CFTypeRef, attr: CFStringRef, v: CFTypeRef) -> i32;
     fn AXUIElementPerformAction(el: CFTypeRef, action: CFStringRef) -> i32;
-    fn AXUIElementCopyActionNames(el: CFTypeRef, out: *mut CFArrayRef) -> i32;
     fn AXUIElementGetTypeID() -> usize;
     fn AXValueGetTypeID() -> usize;
     fn AXValueGetValue(v: CFTypeRef, kind: u32, out: *mut c_void) -> u8;
-    fn AXValueCreate(kind: u32, v: *const c_void) -> CFTypeRef;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -160,7 +147,6 @@ pub struct El(CFType);
 pub enum Val {
     Str(String),
     Bool(bool),
-    Num(f64),
     Point(Point),
     Size(Size),
     El(El),
@@ -181,9 +167,6 @@ fn val(v: &CFType) -> Val {
     }
     if let Some(b) = v.downcast::<CFBoolean>() {
         return Val::Bool(b.into());
-    }
-    if let Some(n) = v.downcast::<CFNumber>() {
-        return Val::Num(n.to_f64().unwrap_or(0.0));
     }
     if let Some(a) = v.downcast::<CFArray>() {
         return Val::List(a.iter().filter_map(|p| el(*p)).collect());
@@ -213,10 +196,6 @@ impl El {
         e
     }
 
-    pub fn system() -> El {
-        El(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) })
-    }
-
     fn raw(&self) -> CFTypeRef {
         self.0.as_CFTypeRef()
     }
@@ -228,17 +207,6 @@ impl El {
             return Val::None;
         }
         val(&unsafe { CFType::wrap_under_create_rule(out) })
-    }
-
-    /// Несколько свойств одним запросом: дерево из сотен элементов иначе читается секунды.
-    pub fn get_many(&self, attrs: &CFArray<CFString>) -> Vec<Val> {
-        let mut out: CFArrayRef = std::ptr::null();
-        let r = unsafe { AXUIElementCopyMultipleAttributeValues(self.raw(), attrs.as_concrete_TypeRef(), 0, &mut out) };
-        if r != 0 || out.is_null() {
-            return vec![];
-        }
-        let list: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(out) };
-        list.iter().map(|v| val(&v)).collect()
     }
 
     pub fn str(&self, attr: &str) -> String {
@@ -277,27 +245,8 @@ impl El {
         unsafe { AXUIElementSetAttributeValue(self.raw(), CFString::new(attr).as_concrete_TypeRef(), CFBoolean::from(on).as_CFTypeRef()) == 0 }
     }
 
-    /// Место и размер окна.
-    pub fn set_rect(&self, r: Rect) {
-        let set = |attr: &str, kind: u32, v: *const c_void| unsafe {
-            let ax = CFType::wrap_under_create_rule(AXValueCreate(kind, v));
-            AXUIElementSetAttributeValue(self.raw(), CFString::new(attr).as_concrete_TypeRef(), ax.as_CFTypeRef());
-        };
-        set("AXPosition", 1, &r.at as *const _ as *const c_void);
-        set("AXSize", 2, &r.size as *const _ as *const c_void);
-    }
-
     pub fn act(&self, action: &str) -> bool {
         unsafe { AXUIElementPerformAction(self.raw(), CFString::new(action).as_concrete_TypeRef()) == 0 }
-    }
-
-    pub fn can(&self, action: &str) -> bool {
-        let mut out: CFArrayRef = std::ptr::null();
-        if unsafe { AXUIElementCopyActionNames(self.raw(), &mut out) } != 0 || out.is_null() {
-            return false;
-        }
-        let list: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(out) };
-        list.iter().any(|a| a.to_string() == action)
     }
 
     /// Номер окна (CGWindowID). Функция не описана Apple, поэтому ищем её при запуске, а не связываем жёстко.
@@ -314,10 +263,6 @@ impl El {
         let mut id = 0u32;
         (unsafe { f(self.raw(), &mut id) } == 0 && id != 0).then_some(id)
     }
-}
-
-pub fn names(list: &[&str]) -> CFArray<CFString> {
-    CFArray::from_CFTypes(&list.iter().map(|s| CFString::new(s)).collect::<Vec<_>>())
 }
 
 /// Окно программы по номеру; если номер узнать нельзя — по месту на экране.

@@ -9,6 +9,18 @@ pub fn typing_window() -> isize {
     unsafe { GetForegroundWindow() as isize }
 }
 
+/// Нажата ли клавиша на самом деле. Тесты шлют события прямо в handle(), клавиатуры за ними нет.
+#[cfg(not(test))]
+pub fn is_down(vk: u16) -> bool {
+    unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+}
+#[cfg(test)]
+pub static TEST_UP: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub fn is_down(_vk: u16) -> bool {
+    !TEST_UP.load(Ordering::Relaxed)
+}
+
 /// Пустое нажатие несуществующей клавиши, чтобы отпускание Win/Alt не открыло «Пуск» или меню окна.
 pub fn mask_menu() {
     unsafe {
@@ -58,43 +70,12 @@ unsafe extern "system" fn kbd_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        let m = &*(lparam as *const MSLLHOOKSTRUCT);
-        let msg = wparam as u32;
-        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
-            if let Ok(mut g) = ST.lock() {
-                if let Some(st) = g.as_mut() {
-                    st.word.clear(); // клик перенёс каретку — слово для сниппета сбрасываем
-                }
-            }
-        }
-        if PICKING.load(Ordering::Relaxed) && m.flags & LLMHF_INJECTED == 0 {
-            match msg {
-                WM_LBUTTONDOWN => {
-                    PICKING.store(false, Ordering::Relaxed);
-                    SWALLOW_LUP.store(true, Ordering::Relaxed);
-                    send(HotEvent::Pick(Some((m.pt.x, m.pt.y))));
-                    return 1;
-                }
-                WM_RBUTTONDOWN => {
-                    PICKING.store(false, Ordering::Relaxed);
-                    SWALLOW_RUP.store(true, Ordering::Relaxed);
-                    send(HotEvent::Pick(None));
-                    return 1;
-                }
-                _ => {}
-            }
-        }
-        if msg == WM_LBUTTONUP && SWALLOW_LUP.swap(false, Ordering::Relaxed) {
-            return 1;
-        }
-        if msg == WM_RBUTTONUP && SWALLOW_RUP.swap(false, Ordering::Relaxed) {
-            return 1;
+        if matches!(wparam as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+            clicked();
         }
     }
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
 }
-static SWALLOW_LUP: AtomicBool = AtomicBool::new(false);
-static SWALLOW_RUP: AtomicBool = AtomicBool::new(false);
 
 pub fn start(tx: Sender<HotEvent>) {
     let _ = TX.set(tx);
@@ -116,7 +97,9 @@ pub fn start(tx: Sender<HotEvent>) {
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 if msg.message == WM_TIMER && msg.hwnd.is_null() {
-                    let busy = RECORDING.load(Ordering::Relaxed) || CAPTURE.load(Ordering::Relaxed) || PICKING.load(Ordering::Relaxed) || ST.lock().map(|g| g.as_ref().map(|s| !s.down.is_empty()).unwrap_or(false)).unwrap_or(false);
+                    // залипшие «нажатые» клавиши сверяем с настоящими, иначе перехват никогда не обновится
+                    let held = ST.lock().map(|mut g| g.as_mut().is_some_and(|st| { prune(st, 0, is_down); st.down.iter().any(|k| is_down(*k)) })).unwrap_or(false);
+                    let busy = held || RECORDING.load(Ordering::Relaxed) || CAPTURE.load(Ordering::Relaxed);
                     if !busy {
                         let fresh = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kbd_proc), hmod, 0);
                         if !fresh.is_null() {
@@ -129,12 +112,6 @@ pub fn start(tx: Sender<HotEvent>) {
                                 UnhookWindowsHookEx(mh);
                             }
                             mh = fresh_m;
-                        }
-                        // зависшие «нажатые» клавиши (пропущенное отпускание) — сверяем с реальным состоянием
-                        if let Ok(mut g) = ST.lock() {
-                            if let Some(st) = g.as_mut() {
-                                st.down.retain(|k| (GetAsyncKeyState(*k as i32) as u16) & 0x8000 != 0);
-                            }
                         }
                     }
                     continue;

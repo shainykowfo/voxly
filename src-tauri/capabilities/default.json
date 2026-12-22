@@ -3,20 +3,12 @@
   "identifier": "default",
   "windows": [
     "overlay",
-    "island",
-    "command",
-    "main",
-    "tasks",
-    "palette"
+    "main"
   ],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
-    "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
-    "core:window:allow-hide",
-    "core:window:allow-close",
-    "core:window:allow-set-focus",
-    "notification:default"
+    "core:webview:allow-set-webview-zoom"
   ]
 }

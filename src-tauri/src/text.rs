@@ -1,4 +1,4 @@
-//! Чистые функции над текстом диктовки: слова, галлюцинации Whisper, быстрый путь без LLM, словарь, сниппеты.
+//! Чистые функции над текстом диктовки: слова, выдумки Whisper на тишине, словарь, сниппеты, подсказка распознаванию.
 
 pub fn count_words(s: &str) -> u64 {
     s.split_whitespace().filter(|w| w.chars().any(|c| c.is_alphanumeric())).count() as u64
@@ -14,71 +14,20 @@ pub fn normalize_phrase(s: &str) -> String {
         .join(" ")
 }
 
-/// Типичные галлюцинации Whisper на тишине.
-pub fn is_hallucination(raw: &str) -> bool {
+/// Подписи к видео, которые Whisper выдумывает на тишине. Сказать такое в диктовке почти невозможно.
+pub fn is_subtitle(raw: &str) -> bool {
     let n = normalize_phrase(raw);
-    const BAD: &[&str] = &[
-        "",
-        "thank you",
-        "thanks for watching",
-        "thank you for watching",
-        "you",
-        "bye",
-        "продолжение следует",
-        "субтитры сделал dimatorzok",
-        "субтитры создавал dimatorzok",
-        "редактор субтитров асемкин корректор амаркина",
-        "спасибо за просмотр",
-        "untertitel im auftrag des zdf 2017",
-        "untertitel der amaraorg community",
-        "vielen dank",
-    ];
-    BAD.contains(&n.as_str()) || n.starts_with("субтитры") || n.starts_with("untertitel")
+    ["", "thanks for watching", "thank you for watching", "продолжение следует", "спасибо за просмотр"].contains(&n.as_str())
+        || ["субтитры", "редактор субтитров", "untertitel"].iter().any(|p| n.starts_with(p))
+}
+
+/// То же плюс обычные слова: их считаем выдумкой, только если Whisper сам сомневается, что была речь.
+pub fn is_hallucination(raw: &str) -> bool {
+    is_subtitle(raw) || ["thank you", "you", "bye", "vielen dank", "danke", "спасибо"].contains(&normalize_phrase(raw).as_str())
 }
 
 pub fn is_browser(exe_lower: &str) -> bool {
     ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "arc.exe", "vivaldi.exe", "zen.exe", "comet.exe", "safari.exe"].contains(&exe_lower)
-}
-
-/// Слова-паразиты и самоисправления: если они есть, текст нужно чистить моделью.
-const MESSY: &[&str] = &[
-    "э", "ээ", "эм", "ну", "типа", "короче", "как бы", "то есть", "в смысле", "нет", "точнее", "вернее", "ой", "блин",
-    "um", "uh", "like", "i mean", "sorry", "no wait", "actually", "äh", "ähm", "also",
-];
-
-/// Нужна ли LLM-чистка. Короткая фраза без паразитов, которую Whisper уже расставил, идёт сразу — экономит 0,3–0,6 с.
-pub fn needs_cleanup(raw: &str) -> bool {
-    let n = normalize_phrase(raw);
-    let words = count_words(raw);
-    if words > 8 {
-        return true;
-    }
-    let padded = format!(" {n} ");
-    if MESSY.iter().any(|m| padded.contains(&format!(" {m} "))) {
-        return true;
-    }
-    words >= 4 && !raw.contains(['.', ',', '!', '?'])
-}
-
-/// Чистка не должна менять смысл: если пропало больше четверти слов или вопрос стал утверждением — не доверяем ей.
-pub fn cleanup_is_safe(raw: &str, clean: &str) -> bool {
-    let (r, c) = (count_words(raw), count_words(clean));
-    let q = |s: &str| s.matches('?').count() + s.matches('？').count();
-    c * 4 >= r * 3 && c <= r * 2 + 6 && q(clean) >= q(raw).min(1)
-}
-
-/// Быстрый путь: заглавная буква; в чате — без точки в конце одной фразы.
-pub fn tidy(raw: &str, chat: bool) -> String {
-    let t = raw.trim();
-    let mut cs = t.chars();
-    let mut out = match cs.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + cs.as_str(),
-        None => String::new(),
-    };
-    if chat && out.ends_with('.') && !out.ends_with("..") && out.matches(['.', '!', '?']).count() == 1 {
-        out.pop();
-    }
-    out
 }
 
 fn is_word_char(c: char) -> bool {
@@ -137,37 +86,51 @@ pub fn expand_vars(text: &str, clipboard: &str) -> String {
         .replace("{time}", &now.format("%H:%M").to_string())
 }
 
-/// Подсказка Whisper: термины словаря через запятую, не длиннее ~600 символов (лимит prompt 224 токена).
-pub fn stt_prompt(terms: &[String]) -> String {
-    let mut out = String::new();
+/// Образцы речи для Whisper. По ним он ставит запятые и пишет «Liebe Grüße» латиницей, а не «либо грюсси».
+const SAMPLES: &[(&str, &str, &str)] = &[
+    ("ru", "Здравствуйте, Анна! Спасибо за письмо, я всё посмотрел. Напишите, если что-то нужно.", "С уважением, Олег."),
+    ("de", "Hallo Tom, vielen Dank! Ich melde mich morgen.", "Liebe Grüße, Max."),
+    ("en", "Hi Kate, thanks for the update.", "Best regards, John."),
+];
+
+/// Подсказка Whisper: по фразе на каждом языке человека и слова из словаря. Лимит — 224 токена.
+pub fn stt_prompt(langs: &[String], terms: &[String]) -> String {
+    let known: Vec<_> = langs.iter().filter_map(|l| SAMPLES.iter().find(|(c, ..)| c == l)).take(3).collect();
+    let mut parts: Vec<&str> = vec![];
+    if let Some((_, text, bye)) = known.first() {
+        // после фразы на первом языке — прощания на остальных: так люди и смешивают языки
+        parts.push(text);
+        parts.extend(known[1..].iter().map(|(.., b)| *b));
+        parts.extend(known[1..].iter().map(|(_, t, _)| *t));
+        if known.len() == 1 {
+            parts.push(bye);
+        }
+    }
+    let mut s = parts.join(" ");
+    let mut list = String::new();
     for t in terms {
-        if out.len() + t.len() + 2 > 600 {
+        if list.len() + t.len() > 360 {
             break;
         }
-        if !out.is_empty() {
-            out.push_str(", ");
+        if !list.is_empty() {
+            list.push_str(", ");
         }
-        out.push_str(t);
+        list.push_str(t);
     }
-    out
+    if !list.is_empty() {
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        s.push_str(&list);
+        s.push('.');
+    }
+    s
 }
 
-/// Wake word в начале диктовки: «Voxly, открой…» → задача агенту. Имя — одно из первых двух слов.
-pub fn wake_command(raw: &str) -> Option<String> {
-    let words: Vec<&str> = raw.split_whitespace().collect();
-    const NAMES: &[&str] = &["voxly", "воксли", "вокс", "вокслей", "фоксли", "boxly"];
-    for i in 0..words.len().min(2) {
-        let w = normalize_phrase(words[i]);
-        if NAMES.contains(&w.as_str()) {
-            if i == 1 && !["hey", "эй", "хей", "ok", "окей", "hi"].contains(&normalize_phrase(words[0]).as_str()) {
-                return None;
-            }
-            let rest = words[i + 1..].join(" ");
-            let rest = rest.trim_start_matches(|c: char| c == ',' || c == '.' || c == '!' || c.is_whitespace()).to_string();
-            return Some(rest);
-        }
-    }
-    None
+/// На тишине Whisper иногда повторяет подсказку. Узнаём по длинному совпадению, короткая фраза могла быть сказана.
+pub fn echoes_prompt(text: &str, prompt: &str) -> bool {
+    let t = normalize_phrase(text);
+    count_words(text) >= 6 && normalize_phrase(prompt).contains(&t)
 }
 
 #[cfg(test)]
@@ -185,21 +148,9 @@ mod tests {
     #[test]
     fn hallucinations() {
         assert!(is_hallucination("Thank you."));
-        assert!(is_hallucination("Продолжение следует..."));
+        assert!(is_subtitle("Продолжение следует..."));
+        assert!(!is_subtitle("Vielen Dank."));
         assert!(!is_hallucination("Thank you for the update, I will check it"));
-    }
-
-    #[test]
-    fn fast_path() {
-        assert!(!needs_cleanup("Напиши письмо."));
-        assert!(!needs_cleanup("Привет, как дела?"));
-        assert!(needs_cleanup("ну давай завтра"));
-        assert!(needs_cleanup("в понедельник нет точнее во вторник"));
-        assert_eq!(tidy("привет, как дела.", true), "Привет, как дела");
-        assert_eq!(tidy("ок. всё.", true), "Ок. всё.");
-        assert_eq!(tidy("напиши письмо.", false), "Напиши письмо.");
-        assert!(cleanup_is_safe("это вопрос или нет", "Это вопрос или нет?"));
-        assert!(!cleanup_is_safe("один два три четыре пять шесть семь восемь", "Один."));
     }
 
     #[test]
@@ -211,18 +162,22 @@ mod tests {
 
     #[test]
     fn snippets() {
-        let s = vec![Snippet { trigger: "моя подпись".into(), text: "С уважением, Анна".into() }, Snippet { trigger: "sig".into(), text: "x".into() }];
-        assert_eq!(match_snippet("Моя подпись.", &s).unwrap().text, "С уважением, Анна");
-        assert_eq!(match_snippet("вставь моя подпись", &s).unwrap().text, "С уважением, Анна");
+        let s = vec![Snippet { trigger: "моя подпись".into(), text: "С уважением, Олег".into() }, Snippet { trigger: "sig".into(), text: "x".into() }];
+        assert_eq!(match_snippet("Моя подпись.", &s).unwrap().text, "С уважением, Олег");
+        assert_eq!(match_snippet("вставь моя подпись", &s).unwrap().text, "С уважением, Олег");
         assert!(match_snippet("это моя подпись в письме", &s).is_none());
         assert!(expand_vars("{date} {clipboard}", "buf").ends_with(" buf"));
-        assert_eq!(stt_prompt(&["A".into(), "B".into()]), "A, B");
     }
 
     #[test]
-    fn wake() {
-        assert_eq!(wake_command("Voxly, открой Telegram").as_deref(), Some("открой Telegram"));
-        assert_eq!(wake_command("Эй, Воксли, найди погоду").as_deref(), Some("найди погоду"));
-        assert!(wake_command("я думаю Voxly лучше").is_none());
+    fn prompt() {
+        let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let p = stt_prompt(&l(&["ru", "de", "en"]), &l(&["GitHub", "Groq"]));
+        assert!(p.starts_with("Здравствуйте") && p.contains("Liebe Grüße") && p.ends_with("GitHub, Groq."), "{p}");
+        assert!(p.chars().count() < 420);
+        assert_eq!(stt_prompt(&l(&["fr"]), &[]), "");
+        assert!(!stt_prompt(&l(&["en"]), &[]).contains("Grüße"));
+        assert!(echoes_prompt("Напишите, если что-то нужно. Liebe Grüße, Max.", &p));
+        assert!(!echoes_prompt("Спасибо за письмо.", &p));
     }
 }

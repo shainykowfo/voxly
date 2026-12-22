@@ -1,4 +1,4 @@
-//! История диктовок (только на устройстве, history.json) и статистика (stats.json): слова, время, wpm, серия дней.
+//! История диктовок (только на устройстве, history.json) и статистика (stats.json).
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 pub struct HistoryItem {
     pub id: u64,
     pub ts: i64,
-    /// dictation | command | agent | snippet
+    /// dictation | snippet; из прежних версий — command | agent
     pub kind: String,
     pub text: String,
+    /// Как распознал Whisper, до правки.
     pub raw: String,
     pub app: String,
     pub app_path: String,
@@ -21,7 +22,11 @@ pub struct HistoryItem {
     pub latency_ms: u64,
     pub status: String,
     pub error: String,
+    /// Запись лежит в папке audio.
     pub audio: bool,
+    pub letter: bool,
+    /// Человек исправил текст в истории.
+    pub edited: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -37,8 +42,12 @@ pub struct Stats {
     pub days: Vec<String>,
 }
 
-/// Средняя скорость печати для «во сколько раз быстрее» и «сэкономлено времени».
-pub const TYPING_WPM: f64 = 40.0;
+/// Средняя скорость печати — для «сэкономлено времени».
+const TYPING_WPM: f64 = 40.0;
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
 
 impl Stats {
     pub fn migrate(&mut self) {
@@ -54,43 +63,16 @@ impl Stats {
         self.total_words += words;
         self.total_speech_ms += speech_ms;
         self.dictations += 1;
-        *self.per_day.entry(chrono::Local::now().format("%Y-%m-%d").to_string()).or_insert(0) += words;
+        *self.per_day.entry(today()).or_insert(0) += words;
     }
 
-    pub fn wpm(&self) -> f64 {
-        if self.total_speech_ms < 1000 {
-            return 0.0;
-        }
-        self.total_words as f64 / (self.total_speech_ms as f64 / 60000.0)
+    pub fn words_today(&self) -> u64 {
+        self.per_day.get(&today()).copied().unwrap_or(0)
     }
 
     /// Сэкономлено минут: время печати этих слов минус время, ушедшее на речь.
     pub fn saved_min(&self) -> f64 {
         (self.total_words as f64 / TYPING_WPM - self.total_speech_ms as f64 / 60000.0).max(0.0)
-    }
-
-    /// Серия дней подряд с диктовкой, заканчивается сегодня или вчера.
-    pub fn streak(&self, today: chrono::NaiveDate) -> u32 {
-        let has = |d: chrono::NaiveDate| self.per_day.contains_key(&d.format("%Y-%m-%d").to_string());
-        let mut d = if has(today) { today } else { today - chrono::Duration::days(1) };
-        let mut n = 0;
-        while has(d) {
-            n += 1;
-            d -= chrono::Duration::days(1);
-        }
-        n
-    }
-
-    /// Слова за последние n дней (старые → новые) для полоски на Home.
-    pub fn last_days(&self, today: chrono::NaiveDate, n: i64) -> Vec<(String, u64)> {
-        (0..n)
-            .rev()
-            .map(|i| {
-                let d = (today - chrono::Duration::days(i)).format("%Y-%m-%d").to_string();
-                let w = *self.per_day.get(&d).unwrap_or(&0);
-                (d, w)
-            })
-            .collect()
     }
 }
 
@@ -105,19 +87,16 @@ pub fn prune(items: &mut Vec<HistoryItem>, retention_days: u32, now_ms: i64) -> 
     gone
 }
 
-pub fn search<'a>(items: &'a [HistoryItem], q: &str, kind: &str, limit: usize) -> Vec<&'a HistoryItem> {
-    let words: Vec<String> = q.to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
+/// Все слова запроса есть в тексте, расшифровке или названии приложения. ё и е — одна буква.
+pub fn search<'a>(items: &'a [HistoryItem], q: &str) -> Vec<&'a HistoryItem> {
+    let low = |s: &str| s.to_lowercase().replace('ё', "е");
+    let words: Vec<String> = low(q).split_whitespace().map(|w| w.to_string()).collect();
     items
         .iter()
-        .filter(|i| kind.is_empty() || i.kind == kind)
         .filter(|i| {
-            if words.is_empty() {
-                return true;
-            }
-            let hay = format!("{} {} {}", i.text.to_lowercase(), i.raw.to_lowercase(), i.app.to_lowercase());
+            let hay = if words.is_empty() { String::new() } else { low(&format!("{} {} {}", i.text, i.raw, i.app)) };
             words.iter().all(|w| hay.contains(w.as_str()))
         })
-        .take(limit)
         .collect()
 }
 
@@ -125,20 +104,20 @@ pub fn search<'a>(items: &'a [HistoryItem], q: &str, kind: &str, limit: usize) -
 mod tests {
     use super::*;
     #[test]
-    fn stats() {
+    fn stats_and_search() {
         let mut s = Stats::default();
-        let today = chrono::Local::now().date_naive();
         s.add(120, 60_000);
-        assert_eq!(s.wpm().round(), 120.0);
         assert!((s.saved_min() - 2.0).abs() < 1e-9);
-        assert_eq!(s.streak(today), 1);
-        s.per_day.insert((today - chrono::Duration::days(1)).format("%Y-%m-%d").to_string(), 5);
-        s.per_day.insert((today - chrono::Duration::days(3)).format("%Y-%m-%d").to_string(), 5);
-        assert_eq!(s.streak(today), 2);
-        assert_eq!(s.last_days(today, 14).len(), 14);
-        let mut items = vec![HistoryItem { id: 1, ts: 0, ..Default::default() }, HistoryItem { id: 2, ts: 10 * 86_400_000, text: "Hello world".into(), ..Default::default() }];
-        assert_eq!(search(&items, "world", "", 10).len(), 1);
+        assert_eq!(s.words_today(), 120);
+        let mut items = vec![HistoryItem { id: 1, ts: 0, ..Default::default() }, HistoryItem { id: 2, ts: 10 * 86_400_000, text: "Зелёный свет, world".into(), ..Default::default() }];
+        assert_eq!(search(&items, "WORLD зеленый").len(), 1);
+        assert_eq!(search(&items, "").len(), 2);
         assert_eq!(prune(&mut items, 7, 12 * 86_400_000), vec![1]);
         assert_eq!(items.len(), 1);
+    }
+    #[test]
+    fn old_records_load() {
+        let h: Vec<HistoryItem> = serde_json::from_str(r#"[{"id":5,"kind":"agent","text":"x","status":"ok"}]"#).unwrap();
+        assert!(h[0].kind == "agent" && !h[0].edited);
     }
 }

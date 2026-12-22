@@ -11,34 +11,25 @@
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand" data-tauri-drag-region>
-      <img src="icon.svg" alt="">
-      <b>Voxly</b><span class="ver" id="ver"></span>
-    </div>
+    <div class="brand" data-tauri-drag-region><img src="icon.svg" alt=""><b>Voxly</b></div>
     <nav id="nav" aria-label="Sections"></nav>
-    <div class="side-foot">
-      <div class="hint-card" id="hint"></div>
-      <div class="side-row">
-        <button class="icon-btn" id="theme" title="Theme"></button>
-      </div>
-    </div>
+    <div class="side-foot"><button class="icon-btn" id="theme"></button><span class="ver" id="ver"></span></div>
   </aside>
   <main class="main">
     <div class="titlebar" data-tauri-drag-region>
       <div class="winctl">
-        <button id="w-min" title="Minimize"></button>
-        <button id="w-max" title="Maximize"></button>
-        <button id="w-close" class="close" title="Close to tray"></button>
+        <button id="w-min" title="Minimize" aria-label="Minimize"></button>
+        <button id="w-max" title="Maximize" aria-label="Maximize"></button>
+        <button id="w-close" class="close" title="Close to tray" aria-label="Close to tray"></button>
       </div>
     </div>
     <div class="scroll" id="scroll"><div class="page" id="page"></div></div>
   </main>
 </div>
 <div id="layer"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
 <script src="icons.js"></script>
 <script src="mock.js"></script>
-<script src="agent-view.js"></script>
-<script src="ext-view.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

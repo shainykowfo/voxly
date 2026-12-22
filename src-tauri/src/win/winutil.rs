@@ -1,4 +1,4 @@
-//! Win32: активное окно, вставка через буфер (с восстановлением), выделенный текст, иконки приложений, окна без фокуса, автозапуск.
+//! Windows: активное окно, клавиши вставки, плашка без фокуса, иконки приложений, автозапуск.
 pub use crate::clip::*;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -15,7 +15,7 @@ pub struct Foreground {
     pub title: String,
 }
 
-pub fn exe_path_of(hwnd: HWND) -> String {
+fn exe_path_of(hwnd: HWND) -> String {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
@@ -95,6 +95,42 @@ pub fn send_ctrl(letter: u8) {
     }
 }
 
+/// Нажать клавишу несколько раз (стереть набранный триггер сниппета).
+pub fn tap(vk: u16, times: usize) {
+    for _ in 0..times {
+        unsafe { SendInput(2, [key(vk, false), key(vk, true)].as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+}
+
+/// Вывести окно на передний план.
+pub fn focus(hwnd: isize) -> bool {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    unsafe {
+        let h = hwnd as HWND;
+        if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        }
+        let cur = GetCurrentThreadId();
+        let other = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+        let attached = other != 0 && other != cur && AttachThreadInput(cur, other, 1) != 0;
+        // нажатие несуществующей клавиши снимает запрет Windows на смену активного окна
+        SendInput(2, [key(0xE8, false), key(0xE8, true)].as_ptr(), std::mem::size_of::<INPUT>() as i32);
+        BringWindowToTop(h);
+        let ok = SetForegroundWindow(h) != 0;
+        if attached {
+            AttachThreadInput(cur, other, 0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        ok || GetForegroundWindow() == h
+    }
+}
+
+/// Открыть ссылку в браузере по умолчанию.
+pub fn open_url(url: &str) -> Result<(), String> {
+    std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Есть ли куда вставлять: нет окна, рабочий стол или панель задач — некуда.
 pub fn has_paste_target() -> bool {
     unsafe {
@@ -112,15 +148,6 @@ pub fn has_paste_target() -> bool {
 /// Счётчик изменений буфера обмена.
 pub fn clipboard_seq() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
-}
-
-/// Менеджеры паролей помечают свои записи — такие не сохраняем.
-pub fn clipboard_private() -> bool {
-    use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
-    ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore", "CanIncludeInClipboardHistory"].iter().any(|n| unsafe {
-        let f = RegisterClipboardFormatW(wide(n).as_ptr());
-        f != 0 && IsClipboardFormatAvailable(f) != 0
-    })
 }
 
 /// Сколько секунд пользователь ничего не нажимает.
@@ -143,47 +170,12 @@ pub fn make_noactivate(hwnd: isize) {
     }
 }
 
-/// Окно не попадает в скриншоты (агент не видит свои же плашки). Windows 10 2004+.
-pub fn exclude_from_capture(hwnd: isize) {
-    unsafe {
-        SetWindowDisplayAffinity(hwnd as HWND, WDA_EXCLUDEFROMCAPTURE);
-    }
-}
-
 pub fn show_noactivate(hwnd: isize) {
     unsafe {
         let h = hwnd as HWND;
         ShowWindow(h, SW_SHOWNOACTIVATE);
         SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
-}
-
-/// Плашки Voxly (островок агента), которые не должны ловить клики агента по координатам.
-pub static AGENT_OVERLAYS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
-
-/// Если точка (x, y) попадает в видимую плашку Voxly — спрятать её на время действия и вернуть после.
-pub fn with_point_clear<T>(points: &[(i32, i32)], f: impl FnOnce() -> T) -> T {
-    let hidden: Vec<isize> = AGENT_OVERLAYS
-        .lock()
-        .unwrap()
-        .iter()
-        .copied()
-        .filter(|&h| unsafe {
-            let mut r: RECT = std::mem::zeroed();
-            IsWindowVisible(h as HWND) != 0 && GetWindowRect(h as HWND, &mut r) != 0 && points.iter().any(|&(x, y)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
-        })
-        .collect();
-    for &h in &hidden {
-        hide(h);
-    }
-    if !hidden.is_empty() {
-        std::thread::sleep(std::time::Duration::from_millis(60));
-    }
-    let out = f();
-    for &h in &hidden {
-        show_noactivate(h);
-    }
-    out
 }
 
 pub fn hide(hwnd: isize) {
@@ -197,12 +189,7 @@ pub fn permissions() -> serde_json::Value {
     serde_json::Value::Null
 }
 
-pub fn ask_permission(_kind: &str) {}
-
-/// Терминал с командой: вход в аккаунт делает сам пользователь.
-pub fn open_terminal(exe: &std::path::Path, args: &str) -> Result<(), String> {
-    std::process::Command::new("cmd").args(["/C", "start", "Voxly", "cmd", "/K"]).arg(format!("\"{}\" {args}", exe.display())).spawn().map(|_| ()).map_err(|e| e.to_string())
-}
+pub fn ask_permission() {}
 
 // ---------- иконки приложений (для ленты и истории) ----------
 
@@ -288,25 +275,6 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Браузер по умолчанию (для подсказки агенту): Brave | Chrome | Edge | Firefox | Opera | "".
-pub fn default_browser() -> String {
-    let key = wide("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice");
-    let name = wide("ProgId");
-    let mut buf = vec![0u16; 256];
-    let mut len = (buf.len() * 2) as u32;
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as _, &mut len) };
-    if r != 0 {
-        return String::new();
-    }
-    let prog = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]).to_lowercase();
-    for (k, v) in [("brave", "Brave"), ("chrome", "Chrome"), ("msedge", "Edge"), ("firefox", "Firefox"), ("opera", "Opera"), ("vivaldi", "Vivaldi")] {
-        if prog.starts_with(k) {
-            return v.into();
-        }
-    }
-    String::new()
 }
 
 pub fn autostart_enabled() -> bool {

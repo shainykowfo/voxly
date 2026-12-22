@@ -33,19 +33,17 @@
   .pill.idle { width: 36px; height: 6px; border-radius: 3px; padding: 0; background: rgba(20,20,22,.9); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
   .pill.idle.on { opacity: .35; }
 
-  .tag { font-size: 11px; color: var(--accent); letter-spacing: .01em; }
   .wave { align-items: center; gap: 4px; height: 20px; }
   .wave i { width: 3px; height: 4px; border-radius: 2px; background: var(--accent); transition: height 80ms linear; }
   .logo { width: 18px; height: 18px; }
   .rec .logo, .hands .logo, .proc .logo { display: block; }
-  .command .logo, .agent .logo { display: none !important; }
   .proc .wave i { height: 14px; background: var(--muted); animation: think 1s var(--ease) infinite; transition: none; }
   @keyframes think { 0%, 100% { transform: scaleY(.3); opacity: .5; } 45% { transform: scaleY(1); opacity: 1; } }
 
   .time { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 28px; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
   .err .dot { background: var(--danger); }
-  .msg { max-width: 330px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
+  .msg { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
   .check { width: 18px; height: 18px; }
   .check path { stroke: var(--accent); stroke-width: 2.4; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 20; stroke-dashoffset: 20; }
   .done .check path { animation: draw .24s var(--ease) forwards; }
@@ -53,9 +51,7 @@
 
   .rec .wave, .hands .wave, .proc .wave { display: flex; }
   .hands .time { display: block; }
-  .command .tag, .agent .tag { display: block; }
-  .proc .tag { display: none; }
-  .done .check { display: block; }
+  .done .check, .done .msg:not(:empty) { display: block; }
   .err .dot, .err .msg, .info .dot, .info .msg { display: block; }
   .info .dot { background: var(--muted); }
 
@@ -69,7 +65,6 @@
 <div class="pill" id="pill" role="status" aria-live="polite">
   <img class="logo" src="icon.svg" alt="">
   <span class="dot"></span>
-  <span class="tag" id="tag"></span>
   <div class="wave" id="wave"></div>
   <span class="time" id="time">0:00</span>
   <svg class="check" viewBox="0 0 18 18" aria-label="Inserted"><path d="M3.5 9.5l3.6 3.4 7.4-8"/></svg>
@@ -78,7 +73,7 @@
 <script>
   const N = 10;
   const pill = document.getElementById("pill"), wave = document.getElementById("wave");
-  const timeEl = document.getElementById("time"), msgEl = document.getElementById("msg"), tagEl = document.getElementById("tag");
+  const timeEl = document.getElementById("time"), msgEl = document.getElementById("msg");
   for (let i = 0; i < N; i++) {
     const b = document.createElement("i");
     b.style.animationDelay = (i * 70) + "ms";
@@ -86,7 +81,7 @@
   }
   const bars = [...wave.children];
   const hist = new Array(N).fill(0);
-  let smooth = 0, state = "hidden", mode = "dictate", started = 0, timer = 0;
+  let smooth = 0, state = "hidden", started = 0, timer = 0;
 
   // ширина следует за содержимым
   function fit() {
@@ -94,10 +89,13 @@
     let w = 24;
     for (const el of pill.children) {
       if (getComputedStyle(el).display === "none") continue;
-      w += el.getBoundingClientRect().width + 8;
+      w += (el.offsetWidth ?? 18) + 8; // не getBoundingClientRect: плашка в этот момент уменьшена
     }
-    pill.style.width = Math.max(state === "done" ? 38 : 116, Math.ceil(w - 8)) + "px";
+    pill.style.width = Math.max(state === "done" ? 38 : 116, w - 7) + "px";
   }
+
+  // шрифты грузим сразу: иначе первая надпись измеряется запасным шрифтом и не влезает
+  Promise.all(["Voxly", "Голос"].map((t) => document.fonts.load("500 12.5px Geist", t))).then(() => state !== "hidden" && fit());
 
   // звуки: короткие синусы, без файлов
   let ctx;
@@ -136,11 +134,10 @@
     });
   });
 
-  const TAGS = { command: "Edit", agent: "Agent" };
   T.event.listen("overlay-state", (e) => {
-    const { state: next, msg = "", sound = false, mode: m = "dictate" } = e.payload;
+    const { state: next, msg = "", sound = false } = e.payload;
     const prev = state;
-    state = next; mode = m;
+    state = next;
     if (sound) {
       if (next === "rec" && prev !== "rec") tone([587, 880]);
       else if (next === "proc") tone([880, 659], 0.06);
@@ -153,8 +150,7 @@
     if (next === "hands") { tick(); timer = setInterval(tick, 250); }
     if (next !== "rec" && next !== "hands") bars.forEach((el) => (el.style.height = ""));
     if (next === "idle") { hist.fill(0); smooth = 0; }
-    pill.className = "pill " + next + (TAGS[m] && next !== "idle" ? " " + m : "") + (gone ? "" : " on");
-    tagEl.textContent = TAGS[m] || "";
+    pill.className = "pill " + next + (gone ? "" : " on");
     msgEl.textContent = msg;
     fit();
     if (gone) { void pill.offsetWidth; pill.classList.add("on"); }

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.0
+
+Voxly does one thing now: dictation. It got smarter about text and lighter in the background.
+
+**New**
+- Letters: a greeting and a sign-off are recognized by themselves and laid out on their own lines, in any app. Mixed languages work, so a Russian letter can end with "Liebe Grüße"
+- Punctuation, lists, corrections ("no wait, Tuesday") and run-on speech are handled by a better model, and every answer is checked against what you said
+- Automatic choice of the model: the fastest one for short phrases, the most accurate one for longer speech. When a free limit runs out, Voxly takes the next model
+- Failed dictations are saved and can be tried again from the history
+- History: fix a text and paste it again, see what was heard, select and delete several, undo, full keyboard control
+- Voxly offers to remember a word after you fix it
+- The next dictation in the same field continues with a space
+- Settings can be exported, imported and reset. One button deletes everything
+- New, simpler window that also works at 200% zoom
+- Less memory in the background: the window is removed when you close it
+
+**Fixed**
+- A shortcut could stop working after the lock screen or an administrator window
+- The old clipboard content could be pasted instead of the text in slow apps
+- Two dictations in a row could arrive in the wrong order
+- A longer shortcut was ignored when a shorter one shared its keys
+- Links did not open on macOS
+- After a crash or a forced restart Voxly could fail to start
+
+**Removed**
+- Voice agent, "Edit with voice", clipboard history, color picker, keep awake and the process list. They did not work well enough. 0.3.6 stays available if you need them. Your settings from 0.3 are kept in a copy next to the new ones
+
 ## 0.3.6
 
 - macOS version for Apple Silicon and Intel

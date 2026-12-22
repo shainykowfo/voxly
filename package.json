@@ -1,7 +1,7 @@
 {
   "name": "voxly",
-  "version": "0.3.6",
-  "description": "Push-to-talk dictation and a voice agent for Windows and macOS",
+  "version": "0.5.0",
+  "description": "Push-to-talk dictation for Windows and macOS",
   "private": true,
   "scripts": {
     "dev": "tauri dev",

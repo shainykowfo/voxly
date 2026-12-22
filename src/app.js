@@ -1,4 +1,4 @@
-// Voxly dashboard. Tauri: invoke("call", {cmd, args}); browser preview: mock.js.
+// Voxly main window. Tauri: invoke("call", {cmd, args}); browser preview: mock.js.
 const T = window.__TAURI__;
 const api = (cmd, args = {}) => (T ? T.core.invoke("call", { cmd, args }) : window.MOCK(cmd, args));
 const on = (ev, fn) => (T ? T.event.listen(ev, (e) => fn(e.payload)) : window.MOCK_ON && window.MOCK_ON(ev, fn));
@@ -6,541 +6,627 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-let S = null; // {settings, has_key, version, mics, autostart}
-let page = "home";
-const PAGES = [
-  ["home", "Home", "house"], ["history", "History", "history"], ["formatting", "Formatting", "type"], ["dictionary", "Dictionary", "book-open"],
-  ["snippets", "Snippets", "text-cursor-input"], ["agent", "Agent", "bot"], ["extensions", "Extensions", "puzzle"], ["settings", "Settings", "settings"],
-];
+let S = null; // {settings, has_key, version, mics, autostart, perms, limits, dir}
+let page = "home", tab = {};
+const PAGES = [["home", "Home", "house"], ["history", "History", "history"], ["dictionary", "Dictionary", "book-open"], ["writing", "Writing", "type"], ["settings", "Settings", "settings"]];
+const LANGS = { ru: "Russian", de: "German", en: "English", uk: "Ukrainian", pl: "Polish", fr: "French", es: "Spanish", it: "Italian", tr: "Turkish", pt: "Portuguese", nl: "Dutch", cs: "Czech", vi: "Vietnamese" };
 
 // ---------- helpers ----------
-function toast(msg) {
+function toast(msg, action, fn, ms = 2200) {
   const t = document.createElement("div");
-  t.className = "toast"; t.textContent = msg; t.setAttribute("role", "status");
-  document.body.appendChild(t);
-  setTimeout(() => t.remove(), 1800);
+  t.className = "toast"; t.textContent = msg;
+  const end = () => { clearTimeout(timer); t.remove(); };
+  const timer = setTimeout(end, ms);
+  if (action) { const b = document.createElement("button"); b.textContent = action; b.onclick = () => { end(); fn(); }; t.appendChild(b); }
+  $("#toasts").replaceChildren(t);
 }
+const fail = (e) => toast(String(e), null, null, 5000);
 const ALT = MAC ? "Option" : "Alt", WIN = MAC ? "Command" : "Win";
-const keyLabel = (k) => (k || "").split("+").filter(Boolean).map((p) => `<kbd>${esc({ RAlt: "Right " + ALT, LAlt: "Left " + ALT, RCtrl: "Right Ctrl", LCtrl: "Left Ctrl", LWin: WIN, RWin: WIN, LShift: "Shift", RShift: "Right Shift" }[p] || p)}</kbd>`).join(" ");
+const KEYS = { RAlt: "Right " + ALT, LAlt: "Left " + ALT, RCtrl: "Right Ctrl", LCtrl: "Left Ctrl", LWin: WIN, RWin: WIN, LShift: "Shift", RShift: "Right Shift" };
+const keyLabel = (k) => (k || "").split("+").filter(Boolean).map((p) => `<kbd>${esc(KEYS[p] || p)}</kbd>`).join(" ");
 const n0 = (n) => Math.round(n).toLocaleString("en-US");
-function fmtMin(m) { if (m < 1) return [Math.round(m * 60), "sec"]; if (m < 60) return [Math.round(m), "min"]; return [(m / 60).toFixed(m < 600 ? 1 : 0), "h"]; }
+const plural = (n, w) => `${n0(n)} ${w}${n === 1 ? "" : "s"}`;
+const saved = (m) => (m < 60 ? plural(Math.round(m), "minute") : `${(m / 60).toFixed(m < 600 ? 1 : 0)} hours`);
 const hhmm = (ts) => new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-function dayKey(ts) {
-  const d = new Date(ts), t = new Date(); t.setHours(0, 0, 0, 0);
-  const x = new Date(d); x.setHours(0, 0, 0, 0);
-  const diff = Math.round((t - x) / 86400000);
-  return diff === 0 ? "Today" : diff === 1 ? "Yesterday" : "Earlier";
+function day(ts) {
+  const at = (d) => new Date(d).setHours(0, 0, 0, 0);
+  const diff = Math.round((at(Date.now()) - at(ts)) / 864e5);
+  if (diff < 2) return diff < 1 ? "Today" : "Yesterday";
+  return new Date(ts).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", ...(diff > 300 ? { year: "numeric" } : {}) });
 }
-const appName = (exe) => (exe || "").replace(/\.exe$/i, "") || "Unknown app";
+const NAMES = { chatgpt: "ChatGPT", whatsapp: "WhatsApp", "whatsapp.root": "WhatsApp", code: "VS Code", windowsterminal: "Windows Terminal", wt: "Windows Terminal", mintty: "Git Bash", olk: "Outlook", hxoutlook: "Outlook", msedge: "Edge", "ms-teams": "Teams", opencode: "OpenCode", powershell: "PowerShell", pwsh: "PowerShell", cmd: "Command Prompt", explorer: "File Explorer", onenote: "OneNote", idea64: "IntelliJ IDEA", pycharm64: "PyCharm", webstorm64: "WebStorm", rider64: "Rider", devenv: "Visual Studio", sublime_text: "Sublime Text", "wezterm-gui": "WezTerm", iterm2: "iTerm2", xcode: "Xcode" };
+const appName = (exe) => { const n = (exe || "").replace(/\.exe$/i, ""); return NAMES[n.toLowerCase()] || n.replace(/^./, (c) => c.toUpperCase()) || "Unknown app"; };
 const iconCache = {};
 async function appIcon(path, exe) {
-  const letter = esc((appName(exe)[0] || "?").toUpperCase());
-  if (!path) return `<span class="app-ic" aria-hidden="true">${letter}</span>`;
-  if (!(path in iconCache)) iconCache[path] = api("icon", { path }).catch(() => "");
-  const url = await iconCache[path];
-  return url ? `<span class="app-ic"><img src="${url}" alt=""></span>` : `<span class="app-ic" aria-hidden="true">${letter}</span>`;
+  if (path && !(path in iconCache)) iconCache[path] = api("icon", { path }).catch(() => "");
+  const url = path ? await iconCache[path] : "";
+  return url ? `<span class="app-ic img"><img src="${url}" alt=""></span>` : `<span class="app-ic" aria-hidden="true">${esc(appName(exe)[0])}</span>`;
 }
-function sw(id, checked, label = "") { return `<label class="switch" title="${esc(label)}"><input type="checkbox" id="${id}" ${checked ? "checked" : ""} aria-label="${esc(label)}"><i></i></label>`; }
-function seg(id, value, opts) { return `<div class="seg" id="${id}" role="radiogroup">${opts.map(([v, l]) => `<button role="radio" aria-checked="${v === value}" class="${v === value ? "on" : ""}" data-v="${esc(v)}">${esc(l)}</button>`).join("")}</div>`; }
-function bindSeg(id, fn) { $$(`#${id} button`).forEach((b) => (b.onclick = () => { $$(`#${id} button`).forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", x === b); }); fn(b.dataset.v); })); }
+const sw = (id, on, label) => `<span class="switch"><input type="checkbox" role="switch" id="${id}" ${on ? "checked" : ""} aria-label="${esc(label)}"><i></i></span>`;
+const seg = (id, value, opts, cls = "") => `<div class="seg ${cls}" id="${id}" role="radiogroup">${opts.map(([v, l]) => `<button role="radio" aria-checked="${v === value}" tabindex="${v === value ? 0 : -1}" class="${v === value ? "on" : ""}" data-v="${esc(v)}">${esc(l)}</button>`).join("")}</div>`;
+function bindSeg(id, fn) {
+  const all = $$(`#${id} button`);
+  const pick = (b) => { all.forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", x === b); x.tabIndex = x === b ? 0 : -1; }); fn(b.dataset.v); };
+  all.forEach((b, i) => {
+    b.onclick = () => pick(b);
+    b.onkeydown = (e) => { const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!step) return; e.preventDefault(); const n = all[(i + step + all.length) % all.length]; n.focus(); pick(n); const same = $(`#${id} [data-v="${n.dataset.v}"]`); if (same) same.focus(); };
+  });
+}
+const set = (title, desc, ctl) => `<div class="set"><div><div class="t">${title}</div>${desc ? `<div class="d">${desc}</div>` : ""}</div><div class="ctl">${ctl}</div></div>`;
+const head = (title, text, right = "") => `<div class="head"><div><h1>${title}</h1>${text ? `<p>${text}</p>` : ""}</div>${right}</div>`;
+const show = (html) => ($("#page").innerHTML = html);
 
-async function save(mut, quiet = false) {
+async function save(mut, quiet) {
   const next = structuredClone(S.settings);
   mut(next);
-  try {
-    S = await api("settings_set", { settings: next });
-    applyTheme(); renderChrome();
-    if (!quiet) toast("Saved");
-    return true;
-  } catch (e) { toast(String(e)); return false; }
+  try { S = await api("settings_set", { settings: next }); applyTheme(); if (!quiet) toast("Saved"); return true; } catch (e) { fail(e); return false; }
 }
-
 function applyTheme() {
   const t = S.settings.theme;
   const dark = t === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : t !== "light";
   document.documentElement.dataset.theme = dark ? "dark" : "light";
-  $("#theme").innerHTML = icon(dark ? "sun" : "moon", 17);
+  const b = $("#theme");
+  b.innerHTML = icon(dark ? "sun" : "moon", 17);
+  b.title = dark ? "Light theme" : "Dark theme"; b.setAttribute("aria-label", b.title);
 }
-
-function renderChrome() {
-  $("#ver").textContent = "v" + S.version;
-  $("#nav").innerHTML = PAGES.map(([id, label, ic]) => `<button class="nav ${id === page ? "on" : ""}" data-p="${id}" ${id === page ? 'aria-current="page"' : ""}>${icon(ic, 17)}<span>${label}</span></button>`).join("");
-  $$("#nav .nav").forEach((b) => (b.onclick = () => go(b.dataset.p)));
-  const h = S.settings.hotkeys;
-  $("#hint").innerHTML = `Hold ${keyLabel(h.dictate)} and speak. Double-tap for hands-free. <br><b>Esc</b> cancels.`;
+function chrome() {
+  $("#ver").textContent = S.version;
+  $("#nav").innerHTML = PAGES.map(([id, label, ic]) => `<button class="nav ${id === page ? "on" : ""}" data-p="${id}" title="${label}" ${id === page ? 'aria-current="page"' : ""}>${icon(ic, 17)}<span>${label}</span></button>`).join("");
+  $$("#nav .nav").forEach((b) => (b.onclick = () => { go(b.dataset.p); $(`#nav [data-p="${b.dataset.p}"]`).focus(); }));
 }
-
-function go(p) {
-  stopMicTest();
-  page = p;
-  renderChrome();
+function go(p, sub) {
+  stopMic();
+  page = VIEWS[p] ? p : "home";
+  if (sub) tab[page] = sub;
+  opened.id = 0; picked.clear();
+  chrome();
   $("#scroll").scrollTop = 0;
-  (VIEWS[p] || VIEWS.home)();
+  VIEWS[page]();
 }
 
-// ---------- macOS permissions ----------
-// Without Accessibility macOS gives Voxly no keys and no paste, so ask before anything else.
-function permRows(short) {
-  const p = S.perms;
-  if (!p || (p.accessibility && (short || p.screen))) return "";
-  const row = (k, ok, t, d) => (ok ? "" : `<div class="settings-row"><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div><div class="ctl"><button class="btn ${k === "accessibility" ? "primary" : ""}" data-perm="${k}">Open System Settings</button></div></div>`);
-  return `<div class="section" style="margin:0 0 28px"><header><h2>Permissions</h2></header><div class="list">
-    ${row("accessibility", p.accessibility, "Accessibility", "Voxly needs it to notice your shortcut and to paste text. Turn on Voxly in the list; it starts working at once.")}
-    ${short ? "" : row("screen", p.screen, "Screen Recording", "Optional. The agent uses it for screenshots and the color picker for the pixel you click.")}</div></div>`;
+// ---------- dictation rows, shared by Home and History ----------
+const opened = { id: 0 }; // row opened for editing
+const picked = new Set(); // rows ticked in History
+
+async function rowHtml(i, tick) {
+  const ok = i.status === "ok";
+  const btn = (a, ic, l, cls = "") => `<button class="icon-btn ${cls}" data-a="${a}" title="${l}" aria-label="${l}">${icon(ic, 16)}</button>`;
+  const tag = i.letter ? "Letter" : i.kind === "snippet" ? "Snippet" : i.kind === "command" || i.kind === "agent" ? "Older version" : "";
+  return `<div class="item ${opened.id === i.id ? "open" : ""} ${picked.has(i.id) ? "sel" : ""}" data-id="${i.id}">
+    <div class="row" tabindex="0" role="group" aria-label="${esc((ok ? i.text : "Not recognized").slice(0, 80))}">
+      ${tick ? `<label class="pick"><input type="checkbox" ${picked.has(i.id) ? "checked" : ""} aria-label="Select"></label>` : ""}${await appIcon(i.app_path, i.app)}
+      <div class="body"><div class="text">${ok ? esc(i.text) : `<span class="bad">${esc(i.error || "Not recognized")}</span>`}</div>
+        <div class="meta"><span>${esc(appName(i.app))}</span><span>${hhmm(i.ts)}</span>${i.lang ? `<span>${esc(LANGS[i.lang] || i.lang)}</span>` : ""}${tag ? `<span class="tag ${i.letter ? "mint" : ""}">${tag}</span>` : ""}${i.edited ? `<span class="tag">Edited</span>` : ""}</div></div>
+      <div class="acts">${ok ? btn("copy", "copy", "Copy") + btn("paste", "clipboard-paste", "Paste again") + btn("edit", "pencil", "Fix the text") : i.audio ? btn("retry", "refresh-cw", "Try again") : ""}${btn("del", "trash-2", "Delete", "del")}</div>
+    </div></div>`;
 }
-let permTimer = null;
-function bindPerms() {
-  const list = $$("[data-perm]");
-  list.forEach((b) => (b.onclick = () => api("permission", { kind: b.dataset.perm })));
-  clearInterval(permTimer);
-  if (!list.length) return;
-  permTimer = setInterval(async () => {
-    const was = JSON.stringify(S.perms), next = await api("state");
-    if (JSON.stringify(next.perms) === was) return;
-    S = next;
-    if ($("#otry")) return onboarding(2);
-    if (!$("#layer").innerHTML && (page === "home" || page === "settings")) go(page);
-  }, 2000);
+function bindRows(box, items, redraw) {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  $$(".item", box).forEach((el) => {
+    const i = byId.get(Number(el.dataset.id)), row = $(".row", el), ok = i.status === "ok";
+    const act = (a) => run(a, i, el, redraw);
+    $$("[data-a]", row).forEach((b) => (b.onclick = () => act(b.dataset.a)));
+    $(".body", row).onclick = () => (getSelection().isCollapsed ? act(ok ? "edit" : i.audio ? "retry" : "") : 0);
+    const ck = $(".pick input", row);
+    const pick = () => { picked.has(i.id) ? picked.delete(i.id) : picked.add(i.id); el.classList.toggle("sel", picked.has(i.id)); if (ck) ck.checked = picked.has(i.id); histBar(); };
+    if (ck) ck.onchange = pick;
+    row.onkeydown = (e) => {
+      if (e.target !== row) return;
+      const near = (n) => { const all = $$(".row", box); const x = all[all.indexOf(row) + n]; if (x) x.focus(); };
+      const map = { Enter: () => ok && act(e.ctrlKey || e.metaKey ? "paste" : "copy"), Delete: () => act("del"), Backspace: () => MAC && act("del"), e: () => ok && act("edit"), F2: () => ok && act("edit"), ArrowDown: () => near(1), ArrowUp: () => near(-1), " ": () => ck && pick() };
+      if (map[e.key]) { e.preventDefault(); map[e.key](); }
+    };
+    if (opened.id === i.id) editor(i, el, redraw);
+  });
+}
+async function run(a, i, el, redraw) {
+  try {
+    if (a === "copy") { await api("history_copy", { id: i.id }); toast("Copied"); }
+    if (a === "paste") await api("history_paste", { id: i.id });
+    if (a === "edit") {
+      const close = opened.id === i.id;
+      $$(".item.open").forEach((x) => { x.classList.remove("open"); $(".edit", x)?.remove(); });
+      opened.id = close ? 0 : i.id;
+      if (!close) { el.classList.add("open"); editor(i, el, redraw, true); } else $(".row", el).focus();
+    }
+    if (a === "retry") {
+      toast("Listening to the recording again…", null, null, 20000);
+      await api("history_retry", { id: i.id });
+      toast("Done. The text is in your clipboard");
+      redraw();
+    }
+    if (a === "del") {
+      const next = el.nextElementSibling || el.previousElementSibling;
+      await drop([i.id], redraw);
+      if (next && next.isConnected) $(".row", next)?.focus();
+    }
+  } catch (e) { fail(e); }
+}
+async function drop(ids, redraw) {
+  await api("history_delete", { ids });
+  ids.forEach((x) => { picked.delete(x); $(`.item[data-id="${x}"]`)?.remove(); });
+  redraw(true);
+  toast(ids.length > 1 ? `${ids.length} deleted` : "Deleted", "Undo", () => api("history_undo").then(() => redraw()).catch(fail), 7000);
+}
+function editor(i, el, redraw, focus) {
+  const d = document.createElement("div");
+  d.className = "edit";
+  const facts = [i.words && plural(i.words, "word"), i.duration_ms && `${(i.duration_ms / 1000).toFixed(0)} s of speech`, i.latency_ms && `ready in ${(i.latency_ms / 1000).toFixed(1)} s`].filter(Boolean).join(", ");
+  d.innerHTML = `<textarea class="input" rows="${Math.min(12, Math.max(3, i.text.split("\n").length + Math.floor(i.text.length / 90)))}" aria-label="Text">${esc(i.text)}</textarea>
+    ${i.raw && i.raw !== i.text ? `<div class="heard"><b>Heard:</b> ${esc(i.raw)}</div>` : ""}<div class="heard faint">${facts}</div>
+    <div class="foot"><button class="btn primary sm" data-e="save">Save and copy</button><button class="btn sm" data-e="paste">Save and paste</button>${i.audio ? `<button class="btn sm" data-e="play">${icon("play", 14)}Play recording</button>` : ""}<button class="btn sm" data-e="close">Close</button></div><div class="ln"></div>`;
+  el.appendChild(d);
+  const ta = $("textarea", d);
+  const store = async () => {
+    if (ta.value.trim() === i.text) return [];
+    const r = await api("history_fix", { id: i.id, text: ta.value });
+    Object.assign(i, r.item);
+    $(".row .text", el).textContent = i.text;
+    return r.learn;
+  };
+  const learn = (list) => {
+    $(".ln", d).innerHTML = list.map((l, n) => `<div class="learn"><span>Always write <b>${esc(l.term)}</b> instead of “${esc(l.from)}”?</span><button class="btn sm" data-l="${n}">Remember</button></div>`).join("");
+    $$("[data-l]", d).forEach((b) => (b.onclick = async () => { S = await api("learn", list[b.dataset.l]); b.closest(".learn").remove(); toast("Added to the dictionary"); }));
+  };
+  const act = {
+    save: async () => { const l = await store(); await api("history_copy", { id: i.id }); toast("Copied"); learn(l); },
+    paste: async () => { const l = await store(); await api("history_paste", { id: i.id }); learn(l); },
+    play: async () => { const a = new Audio(await api("history_audio", { id: i.id })); a.controls = true; $("[data-e=play]", d).remove(); d.insertBefore(a, $(".foot", d)); a.play(); },
+    close: async () => run("edit", i, el, redraw),
+  };
+  $$("[data-e]", d).forEach((b) => (b.onclick = () => act[b.dataset.e]().catch(fail)));
+  ta.onkeydown = (e) => { if (e.key === "Escape") act.close(); if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) act.save().catch(fail); };
+  if (focus) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); d.scrollIntoView({ block: "nearest" }); }
 }
 
-// ---------- updates ----------
-async function showUpdate(u) {
-  if (!$("#updbox")) return;
-  u = u || (await api("update_status"));
-  const box = $("#updbox");
-  if (!box) return;
-  if (!u || !u.enabled) { box.innerHTML = ""; return; }
-  const text = { idle: "Voxly checks for new versions by itself.", checking: "Checking…", latest: "You have the latest version.", downloading: `Downloading ${u.version}…`, ready: `Version ${u.version} is ready. It installs when you quit Voxly or step away for ten minutes.`, error: "The update did not work. Voxly will try again later." }[u.state];
-  box.innerHTML = `<header><h2>Updates</h2></header><div class="list"><div class="settings-row"><div class="grow"><div class="t">Version ${esc(u.current)}</div><div class="d">${esc(text)}</div></div><div class="ctl"><button class="btn sm ${u.state === "ready" ? "primary" : ""}" id="updgo" ${["checking", "downloading"].includes(u.state) ? "disabled" : ""}>${u.state === "ready" ? "Restart to update" : "Check now"}</button></div></div></div>`;
-  $("#updgo").onclick = () => api(u.state === "ready" ? "update_install" : "update_check").catch((e) => toast(String(e)));
+// ---------- notices: one at a time, the most important first ----------
+async function notice() {
+  const box = (t, d, b, fn) => ({ html: `<div class="notice" role="alert"><div><div class="t">${t}</div><div class="d">${d}</div></div><button class="btn primary" id="nact">${b}</button></div>`, fn });
+  if (S.perms && !S.perms.accessibility) return box("Voxly can't see your keys yet", "Turn on Voxly under Accessibility. It starts working at once.", "Open System Settings", () => api("permission"));
+  if (!S.has_key) return box("Add your Groq key to start", "Speech recognition runs on Groq. The key is free.", "Add key", () => onboarding(0));
+  const u = await api("update_status");
+  if (u && u.state === "ready") return box(`Voxly ${esc(u.version)} is ready`, "It also installs by itself when you quit Voxly.", "Restart now", () => api("update_install").catch(fail));
+  const l = S.limits.listen;
+  if (l.every((x) => x.left !== null) && l.reduce((a, x) => a + x.left, 0) < 10) return box("Groq's free limit is almost used up", "Requests come back one by one, about every 15 minutes for each model.", "See limits", () => go("settings", "groq"));
+  if (S.upgraded && localStorage.news !== "0.5") return box("Voxly 0.5 only does dictation, and does it better", "Letters, commas and lists now come out right by themselves. The voice agent, “Edit with voice” and the extensions are gone.", "Got it", () => { localStorage.news = "0.5"; viewHome(); });
+  return null;
 }
 
 // ---------- Home ----------
 async function viewHome() {
-  const h = await api("home");
-  const hr = new Date().getHours();
-  const hello = hr < 5 ? "Good night" : hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
-  const [sv, su] = fmtMin(h.saved_min);
-  const max = Math.max(1, ...h.days.map((d) => d.w));
-  const today = h.days.length - 1;
-  const strip = h.days.map((d, i) => `<i class="${d.w ? "has" : ""} ${i === today ? "today" : ""}" style="height:${d.w ? Math.max(8, (d.w / max) * 100) : 5}%" title="${d.d}: ${d.w} words"></i>`).join("");
-  const fmtDay = (s) => new Date(s + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-  const hk = S.settings.hotkeys;
-  const tries = ["Open Telegram, find Anna and write that I'm running late — don't send", "Open the release notes and close the other tabs", "Find the invoice PDF from last week", "Scroll down", "Remind me to call the dentist at 15:00"];
-  $("#page").innerHTML = `${permRows(true)}
-    <div class="hero">
-      <div class="hero-top"><div class="grow"><h1>${hello}</h1><p>Hold ${keyLabel(hk.dictate)} to dictate anywhere${hk.agent ? ` · hold ${keyLabel(hk.agent)} and tell Voxly what to do` : ""}.</p></div></div>
-      <div class="ask"><span class="ask-ic">${icon("sparkles", 18)}</span><input id="hask" placeholder="Ask Voxly to do something on your ${PC}…" aria-label="Task for Voxly"><button class="btn primary" id="hrun">Run <kbd>↵</kbd></button></div>
-      <div class="tries">${tries.map((t) => `<button class="try" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
-    </div>
-    <div class="kpis">
-      <div class="kpi"><div class="label">${icon("type", 15)}Words dictated</div><div class="num">${n0(h.words)}</div><div class="foot">${n0(h.dictations)} dictations</div></div>
-      <div class="kpi"><div class="label">${icon("clock", 15)}Time saved</div><div class="num">${sv}<small>${su}</small></div><div class="foot">vs. typing at 40 wpm</div></div>
-      <div class="kpi"><div class="label">${icon("gauge", 15)}Speaking speed</div><div class="num">${h.wpm ? n0(h.wpm) : "—"}<small>wpm</small></div><div class="foot">${h.faster ? h.faster.toFixed(1) + "× faster than typing" : "Dictate to see your speed"}</div></div>
-      <div class="kpi"><div class="label">${icon("flame", 15)}Day streak</div><div class="num">${h.streak}<small>${h.streak === 1 ? "day" : "days"}</small></div><div class="foot">${h.streak ? "Keep it going tomorrow" : "Dictate today to start one"}</div></div>
-    </div>
-    <div class="section"><header><h2>Last 14 days</h2><span class="faint mono" style="font-size:12px">${n0(h.days.reduce((a, d) => a + d.w, 0))} words</span></header>
-      <div class="card" style="padding:18px 18px 14px"><div class="strip">${strip}</div>
-      <div class="strip-axis"><span>${fmtDay(h.days[0].d)}</span><span>Today</span></div></div></div>
-    <div class="section"><header><h2>Recent</h2><button class="btn sm" id="all">View all</button></header>
-      <div class="list feed" id="feed">${h.recent.length ? "" : `<div class="empty"><b>Nothing here yet</b>Your dictations will show up here.</div>`}</div></div>`;
-  $("#all").onclick = () => go("history");
-  bindPerms();
-  const runAsk = async () => { const p = $("#hask").value.trim(); if (!p) return $("#hask").focus(); try { await api("agent_run", { prompt: p }); $("#hask").value = ""; } catch (e) { toast(String(e)); } };
-  $("#hrun").onclick = runAsk;
-  $("#hask").onkeydown = (e) => e.key === "Enter" && runAsk();
-  document.querySelectorAll(".try").forEach((b) => (b.onclick = () => { $("#hask").value = b.dataset.t; $("#hask").focus(); }));
-  const KINDS = { agent: ["Agent", "bot"], command: ["Edit", "pencil"], snippet: ["Snippet", "text-cursor-input"] };
-  const rows = await Promise.all(h.recent.map(async (i) => `<div class="row">${await appIcon(i.app_path, i.app)}<div class="grow"><div class="text">${esc(i.kind === "agent" && i.raw ? i.raw : i.text)}</div><div class="d">${esc(appName(i.app))}${KINDS[i.kind] ? ` <span class="kind">${icon(KINDS[i.kind][1], 11)}${KINDS[i.kind][0]}</span>` : ""}</div></div><span class="time">${dayKey(i.ts) === "Today" ? hhmm(i.ts) : new Date(i.ts).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span></div>`));
-  if (h.recent.length) $("#feed").innerHTML = rows.join("");
+  const [h, note] = await Promise.all([api("home"), notice()]);
+  if (page !== "home") return;
+  const k = S.settings.hotkeys, recent = h.recent.slice(0, 6);
+  const max = Math.max(40, ...h.day.map((d) => d.words));
+  const wave = h.day.map((d) => `<button data-id="${d.id}" title="${hhmm(d.ts)}, ${plural(d.words, "word")}" aria-label="${hhmm(d.ts)}, ${plural(d.words, "word")}"><i style="height:${Math.round(6 + 54 * Math.sqrt(d.words / max))}px"></i></button>`).join("");
+  show(`${note ? note.html : ""}
+    <section class="talk"><div class="top"><div><h1>Hold ${keyLabel(k.dictate)} and speak</h1>
+        <p>${S.settings.toggle_trigger === "double" ? "Double-tap" : "Tap"} to keep listening with your hands free. Esc cancels.</p></div>
+        <div class="today num"><b>${n0(h.today)}</b><span>${h.today === 1 ? "word" : "words"} today</span></div></div>
+      <div class="wave" role="group" aria-label="Today's dictations">${wave}<span class="rest"></span></div></section>
+    <section class="block"><header><h2>Recent</h2>${h.recent.length ? `<button class="link" id="all">All history ${icon("chevron-right", 15)}</button>` : ""}</header>
+      <div class="list" id="feed">${recent.length ? (await Promise.all(recent.map((i) => rowHtml(i)))).join("") : `<div class="empty"><b>Your dictations appear here</b>Click into any text field, hold ${keyLabel(k.dictate)} and say a sentence.</div>`}</div>
+      ${h.words > 500 ? `<p class="keys num">${n0(h.words)} words dictated in total. That saved you about ${saved(h.saved_min)} of typing.</p>` : ""}</section>`);
+  if (note) $("#nact").onclick = note.fn;
+  if ($("#all")) $("#all").onclick = () => go("history");
+  $$(".wave button").forEach((b) => (b.onclick = () => { go("history"); jump = Number(b.dataset.id); }));
+  bindRows($("#feed"), recent, (soft) => (soft ? 0 : viewHome()));
 }
 
 // ---------- History ----------
-let histQ = "", histKind = "";
+let histQ = "", histLimit = 100, jump = 0, histItems = [];
 async function viewHistory() {
-  $("#page").innerHTML = `
-    <div class="page-head"><div class="grow"><h1>History</h1><p>Stored only on this ${PC}.${S.settings.retention_days ? ` Kept for ${S.settings.retention_days} days.` : ""}</p></div><button class="btn sm danger" id="clear">Clear all</button></div>
-    <div class="toolbar"><div class="search">${icon("search", 16)}<input class="input" id="q" placeholder="Search history" value="${esc(histQ)}" aria-label="Search history"></div>
-    ${seg("kind", histKind, [["", "All"], ["dictation", "Dictation"], ["command", "Edit"], ["snippet", "Snippets"], ["agent", "Agent"]])}</div>
-    <div id="hist" class="hist"></div>`;
+  histLimit = 100;
+  show(`${head("History", `Stays on this ${PC}${S.settings.retention_days ? ` for ${plural(S.settings.retention_days, "day")}` : ""}. Click a dictation to fix the text or see what was heard.`)}
+    <div class="bar" id="bar"></div><div id="hist"></div>`);
+  histBar();
+  if (!S.settings.store_history) return ($("#hist").innerHTML = `<div class="list"><div class="empty"><b>History is off</b>New dictations are pasted and not saved.<br><button class="btn" id="hon">Turn on history</button></div></div>`), ($("#hon").onclick = async () => { if (await save((s) => (s.store_history = true))) viewHistory(); });
+  await fillHistory();
+}
+function histBar() {
+  const bar = $("#bar");
+  if (!bar) return;
+  if (picked.size) {
+    bar.innerHTML = `<div style="flex:1" role="status">${picked.size} selected</div><button class="btn" id="pall">Select all shown</button><button class="btn" id="pnone">Cancel</button><button class="btn danger" id="pdel">Delete selected</button>`;
+    $("#pnone").onclick = () => { picked.clear(); fillHistory(); histBar(); };
+    $("#pall").onclick = () => { histItems.forEach((i) => picked.add(i.id)); fillHistory(); histBar(); };
+    $("#pdel").onclick = () => { drop([...picked], histRedraw).catch(fail); };
+    return;
+  }
+  if ($("#q")) return;
+  bar.innerHTML = `<div class="search">${icon("search", 16)}<input class="input" id="q" placeholder="Search text or app" value="${esc(histQ)}" aria-label="Search history"><span class="count" id="qn"></span><button class="icon-btn" id="qx" title="Clear search" aria-label="Clear search">${icon("x", 15)}</button></div><button class="btn danger" id="clear">Delete all</button>`;
   let t = 0;
-  $("#q").oninput = (e) => { histQ = e.target.value; clearTimeout(t); t = setTimeout(fillHistory, 120); };
-  bindSeg("kind", (v) => { histKind = v; fillHistory(); });
-  $("#clear").onclick = () => confirmBox("Clear all history?", `Every dictation stored on this ${PC} is deleted. This can't be undone.`, "Clear history", async () => { await api("history_clear"); fillHistory(); toast("History cleared"); });
-  if (!S.settings.store_history) $("#hist").innerHTML = `<div class="note"><b>History is off.</b> Turn on “Store history” in Settings → Privacy to keep your dictations here.</div>`;
-  else fillHistory();
+  const q = $("#q");
+  const run = () => { histQ = q.value; histLimit = 100; $("#qx").style.display = histQ ? "" : "none"; clearTimeout(t); t = setTimeout(fillHistory, 110); };
+  $("#qx").style.display = histQ ? "" : "none";
+  q.oninput = run;
+  q.onkeydown = (e) => { if (e.key === "Escape" && q.value) { e.stopPropagation(); q.value = ""; run(); } if (e.key === "ArrowDown") { e.preventDefault(); $("#hist .row")?.focus(); } };
+  $("#qx").onclick = () => { q.value = ""; run(); q.focus(); };
+  $("#clear").onclick = () => confirmBox("Delete all history?", `Every dictation and recording saved on this ${PC} is deleted. This can't be undone.`, "Delete all", async () => { await api("history_clear"); fillHistory(); });
+}
+function histRedraw(soft) {
+  histBar();
+  if (!soft || !$("#hist .item")) return fillHistory();
+  $$("#hist .list").forEach((l) => { if (!$(".item", l)) { l.previousElementSibling?.remove(); l.remove(); } });
 }
 async function fillHistory() {
-  const items = await api("history", { q: histQ, kind: histKind, limit: 500 });
+  const held = document.activeElement?.closest("#hist .item")?.dataset.id;
+  const r = await api("history", { q: histQ, limit: jump ? 1000 : histLimit });
   const box = $("#hist");
-  if (!box) return;
-  if (!items.length) { box.innerHTML = `<div class="list"><div class="empty"><b>${histQ ? "No matches" : "No history yet"}</b>${histQ ? "Try another word." : "Hold Right Alt and speak — the text appears here."}</div></div>`; return; }
-  const groups = {};
-  for (const i of items) (groups[dayKey(i.ts)] ||= []).push(i);
-  const KIND = { command: "edit", snippet: "snippet", agent: "agent" };
-  let html = "";
-  for (const g of ["Today", "Yesterday", "Earlier"]) {
-    if (!groups[g]) continue;
-    const rows = await Promise.all(groups[g].map(async (i) => `
-      <div class="row" data-id="${i.id}">${await appIcon(i.app_path, i.app)}
-        <div class="grow"><div class="text">${i.status === "ok" ? esc(i.text) : `<span class="faint">${esc(i.raw || "No text")}</span>`}</div>
-          <div class="meta"><span>${esc(appName(i.app))}</span><span>·</span><span>${g === "Earlier" ? new Date(i.ts).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " : ""}${hhmm(i.ts)}</span>
-          ${i.words ? `<span>·</span><span>${i.words} words</span>` : ""}${i.latency_ms ? `<span>·</span><span class="mono">${(i.latency_ms / 1000).toFixed(2)} s</span>` : ""}
-          ${KIND[i.kind] ? `<span class="tag">${KIND[i.kind]}</span>` : ""}${i.status !== "ok" ? `<span class="err">${esc(i.error)}</span>` : ""}</div></div>
-        <div class="actions">${i.status === "ok" ? `<button class="icon-btn" data-a="copy" title="Copy">${icon("copy", 16)}</button><button class="icon-btn" data-a="paste" title="Paste again">${icon("clipboard-paste", 16)}</button>` : ""}<button class="icon-btn" data-a="del" title="Delete">${icon("trash-2", 16)}</button></div>
-      </div>`));
-    html += `<div class="group-title">${g}</div><div class="list">${rows.join("")}</div>`;
+  if (!box || !S.settings.store_history) return;
+  const items = (histItems = r.items);
+  if ($("#qn")) $("#qn").textContent = histQ ? `${n0(r.found)} of ${n0(r.total)}` : r.total ? n0(r.total) : "";
+  if (!items.length) {
+    box.innerHTML = `<div class="list"><div class="empty">${histQ ? `<b>Nothing found for “${esc(histQ)}”</b>Search looks at the text, what was heard and the app name.` : `<b>No dictations yet</b>Hold ${keyLabel(S.settings.hotkeys.dictate)} and speak. The text appears here.`}</div></div>`;
+    return;
   }
-  box.innerHTML = html;
-  $$("[data-a]", box).forEach((b) => (b.onclick = async () => {
-    const id = Number(b.closest(".row").dataset.id);
-    if (b.dataset.a === "copy") { await api("history_copy", { id }); toast("Copied"); }
-    if (b.dataset.a === "paste") { await api("history_paste", { id }); }
-    if (b.dataset.a === "del") { await api("history_delete", { id }); b.closest(".row").remove(); }
-  }));
+  const rows = await Promise.all(items.map((i) => rowHtml(i, true)));
+  let html = "", cur = "";
+  items.forEach((i, n) => { const d = day(i.ts); if (d !== cur) { html += `${cur ? "</div>" : ""}<div class="day">${d}</div><div class="list">`; cur = d; } html += rows[n]; });
+  box.innerHTML = `${html}</div>${r.found > items.length ? `<div class="bar" style="justify-content:center;margin-top:14px"><button class="btn" id="more">Show older</button></div>` : ""}
+    <p class="keys"><span><kbd>Enter</kbd>copy</span><span><kbd>${MAC ? "Cmd" : "Ctrl"} Enter</kbd>paste</span><span><kbd>E</kbd>fix the text</span><span><kbd>Space</kbd>select</span><span><kbd>Del</kbd>delete</span></p>`;
+  if ($("#more")) $("#more").onclick = () => { histLimit += 200; fillHistory(); };
+  bindRows(box, items, histRedraw);
+  if (held) $(`#hist .item[data-id="${held}"] .row`)?.focus();
+  if (jump) { const x = $(`#hist .item[data-id="${jump}"] .row`); jump = 0; if (x) { x.scrollIntoView({ block: "center" }); x.focus(); } }
 }
 
-// ---------- Formatting (styles) ----------
-const STYLE_IC = { default: "app-window", code: "square-terminal", chat: "message-circle", email: "mail", notes: "notebook-pen" };
-async function viewFormatting(editId) {
-  const st = S.settings;
-  if (editId) return editStyle(editId);
-  const last = (await api("history", { q: "", kind: "dictation", limit: 30 })).find((i) => i.raw && i.text && i.raw !== i.text);
-  $("#page").innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Formatting</h1><p>Voxly cleans up what you say and matches the style of the app you're in.</p></div></div>
-    <div class="list"><div class="settings-row"><div class="grow"><div class="t">AI polish</div><div class="d">Removes filler words and fixes punctuation after recognition. Off: Voxly pastes what Whisper heard, lightly tidied.</div></div><div class="ctl">${sw("polish", st.polish, "AI polish")}</div></div></div>
-    ${last ? `<div class="section"><header><h2>Raw vs polished</h2><span class="faint" style="font-size:12px">${esc(appName(last.app))} · ${hhmm(last.ts)}</span></header>
-      <div class="compare"><div class="card"><div class="label">What you said</div>${esc(last.raw)}</div><div class="card"><div class="label">What Voxly pasted</div>${esc(last.text)}</div></div></div>` : ""}
-    <div class="section"><header><h2>Styles</h2><span class="faint" style="font-size:12px">Picked by app or website</span></header>
-      <div class="style-grid">${st.styles.map((s) => `
-        <button class="card style-card" data-id="${esc(s.id)}">
-          <header>${icon(STYLE_IC[s.id] || "type", 18)}<span class="grow">${esc(s.name)}</span>${s.id === "default" ? `<span class="tag">fallback</span>` : `<span class="tag">${s.enabled ? (s.polish ? "on" : "raw") : "off"}</span>`}</header>
-          <div class="apps">${s.id === "default" ? "Every app without its own style" : esc([...s.apps.map(appName), ...s.sites].join(", ") || "No apps yet")}</div>
-          <div class="prompt">${esc(s.prompt)}</div>
-        </button>`).join("")}</div></div>`;
-  $("#polish").onchange = (e) => save((s) => (s.polish = e.target.checked));
-  $$(".style-card").forEach((c) => (c.onclick = () => editStyle(c.dataset.id)));
+// ---------- Dictionary and snippets ----------
+function viewDictionary() {
+  const t = (tab.dictionary ||= "words");
+  show(`${head("Dictionary", t === "words" ? "Names and terms Voxly should spell your way. Add what it hears to have a wrong spelling replaced every time." : "Say a short phrase and Voxly pastes the full text. With a trigger key you can also type it.")}
+    ${seg("dt", t, [["words", "Words"], ["snippets", "Snippets"]], "tabs")}<div id="db"></div>`);
+  bindSeg("dt", (v) => { tab.dictionary = v; viewDictionary(); });
+  (t === "words" ? words : snippets)();
 }
-function editStyle(id) {
-  const s = S.settings.styles.find((x) => x.id === id);
-  if (!s) return viewFormatting();
-  const draft = structuredClone(s);
-  const chips = (arr, key) => arr.map((a, i) => `<span class="chip">${esc(key === "apps" ? a : a)}<span class="x" data-k="${key}" data-i="${i}" role="button" aria-label="Remove ${esc(a)}">${icon("x", 13)}</span></span>`).join("");
+function words() {
+  $("#db").innerHTML = `<form class="form" id="f"><input class="input" id="term" placeholder="Write it like this: Kubernetes" aria-label="Correct spelling"><input class="input" id="from" placeholder="Heard as (optional): кубернетис" aria-label="Heard as"><button class="btn primary">Add</button></form>
+    <div class="bar" ${S.settings.dictionary.length > 8 ? "" : "hidden"}><div class="search">${icon("search", 16)}<input class="input" id="dq" placeholder="Search words" aria-label="Search words"><span class="count" id="dn" style="right:12px"></span></div></div><div class="list" id="dl"></div>`;
+  const fill = () => {
+    const q = $("#dq").value.toLowerCase(), all = S.settings.dictionary;
+    const list = all.map((x, i) => [x, i]).filter(([x]) => !q || (x.term + " " + x.from).toLowerCase().includes(q)).sort((a, b) => a[0].term.localeCompare(b[0].term));
+    $("#dn").textContent = q ? `${list.length} of ${all.length}` : all.length || "";
+    $("#dl").innerHTML = list.map(([x, i]) => `<div class="pair"><div><span class="t">${esc(x.term)}</span>${x.from ? `<span class="sub">replaces “${esc(x.from)}”</span>` : ""}</div><button class="icon-btn" data-e="${i}" title="Edit" aria-label="Edit ${esc(x.term)}">${icon("pencil", 15)}</button><button class="icon-btn del" data-i="${i}" title="Delete" aria-label="Delete ${esc(x.term)}">${icon("trash-2", 15)}</button></div>`).join("") || `<div class="empty"><b>${q ? "No matches" : "No words yet"}</b>Add a name, a product or a term you use often.</div>`;
+    $$("#dl [data-i]").forEach((b) => (b.onclick = () => { const x = S.settings.dictionary[b.dataset.i]; save((s) => s.dictionary.splice(b.dataset.i, 1), true).then(fill); toast(`Deleted “${x.term}”`, "Undo", () => save((s) => s.dictionary.push(x), true).then(fill), 5000); }));
+    $$("#dl [data-e]").forEach((b) => (b.onclick = () => { const x = all[b.dataset.e]; editing = x; $("#term").value = x.term; $("#from").value = x.from; $("#f button").textContent = "Save"; $("#term").focus(); }));
+  };
+  let editing = null;
+  $("#dq").oninput = fill;
+  $("#f").onsubmit = async (e) => {
+    e.preventDefault();
+    const term = $("#term").value.trim(), from = $("#from").value.trim(), low = (s) => s.toLowerCase();
+    if (!term) return $("#term").focus();
+    const ok = await save((s) => { s.dictionary = s.dictionary.filter((x) => !(editing && x.term === editing.term && x.from === editing.from) && !(from ? low(x.from) === low(from) : !x.from && low(x.term) === low(term))); s.dictionary.push({ term, from }); }, true);
+    if (ok) { editing = null; $("#f").reset(); $("#f button").textContent = "Add"; toast("Saved"); fill(); $("#term").focus(); }
+  };
+  fill();
+}
+function snippets() {
+  $("#db").innerHTML = `<form class="form snip" id="f"><input class="input" id="trg" placeholder="Say this: my address" aria-label="Trigger phrase"><textarea class="input" id="txt" rows="2" placeholder="Paste this. {date}, {time} and {clipboard} are filled in" aria-label="Text to paste"></textarea><button class="btn primary">Add</button></form>
+    <div class="list" id="sl"></div>
+    <div class="list block">${set("Trigger key for typing", "Type a one-word trigger and press this key.", seg("marker", S.settings.snippet_marker, [["", "Off"], ["tab", "Tab"], ["space", "Space"], ["rshift", "Right Shift"]]))}</div>`;
+  let old = "";
+  bindSeg("marker", (v) => save((s) => (s.snippet_marker = v)));
+  const fill = () => {
+    $("#sl").innerHTML = S.settings.snippets.map((x, i) => `<div class="pair"><div><span class="t">${esc(x.trigger)}</span><span class="sub one" style="flex:1 1 200px">${esc(x.text.replace(/\n/g, " "))}</span></div><button class="icon-btn" data-e="${i}" title="Edit" aria-label="Edit ${esc(x.trigger)}">${icon("pencil", 15)}</button><button class="icon-btn del" data-i="${i}" title="Delete" aria-label="Delete ${esc(x.trigger)}">${icon("trash-2", 15)}</button></div>`).join("") || `<div class="empty"><b>No snippets yet</b>Good first ones: your address, your email, a meeting link.</div>`;
+    $$("#sl [data-i]").forEach((b) => (b.onclick = () => { const x = S.settings.snippets[b.dataset.i]; save((s) => s.snippets.splice(b.dataset.i, 1), true).then(fill); toast(`Deleted “${x.trigger}”`, "Undo", () => save((s) => s.snippets.push(x), true).then(fill), 5000); }));
+    $$("#sl [data-e]").forEach((b) => (b.onclick = () => { const x = S.settings.snippets[b.dataset.e]; old = x.trigger; $("#trg").value = x.trigger; $("#txt").value = x.text; $("#f button").textContent = "Save"; $("#txt").focus(); }));
+  };
+  $("#f").onsubmit = async (e) => {
+    e.preventDefault();
+    const trigger = $("#trg").value.trim(), text = $("#txt").value;
+    if (!trigger || !text.trim()) return (trigger ? $("#txt") : $("#trg")).focus();
+    if (await save((s) => { s.snippets = s.snippets.filter((x) => ![trigger.toLowerCase(), old.toLowerCase()].includes(x.trigger.toLowerCase())); s.snippets.push({ trigger, text }); }, true)) { old = ""; $("#f").reset(); $("#f button").textContent = "Add"; toast("Saved"); fill(); $("#trg").focus(); }
+  };
+  $("#txt").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("#f").requestSubmit(); };
+  fill();
+}
+
+// ---------- Writing ----------
+const STYLE_IC = { default: "app-window", ai: "sparkles", code: "square-terminal", chat: "message-circle", email: "mail", notes: "notebook-pen" };
+const SAID = "Здравствуйте, Анна, э, пишу насчёт квартиры, свободна ли она ещё, либо грюсси, Олег";
+function sampleText(p, l) {
+  if (!p) return "Здравствуйте, Анна, э, пишу насчёт квартиры, свободна ли она ещё, Liebe Grüße, Олег";
+  return l ? "Здравствуйте, Анна,\n\nпишу насчёт квартиры. Свободна ли она ещё?\n\nLiebe Grüße\nОлег" : "Здравствуйте, Анна! Пишу насчёт квартиры. Свободна ли она ещё? Liebe Grüße, Олег";
+}
+function viewWriting() {
+  const st = S.settings;
+  const sum = (s) => (s.id === "default" ? "Every app that isn't listed below" : [...new Map([...s.apps.map(appName), ...s.sites.map((x) => NAMES[x.toLowerCase()] || x.replace(/^./, (c) => c.toUpperCase()))].map((x) => [x.toLowerCase(), x])).values()].join(", ") || "No apps yet");
+  show(`${head("Writing", "How Voxly turns speech into text. It picks a style by the app or website you're in.")}
+    <div class="list">${set("Fix punctuation and wording", "Adds commas, removes “uh” and repeats, keeps the final version when you correct yourself, turns counted points into a list.", sw("polish", st.polish, "Fix punctuation and wording"))}
+      ${set("Lay out letters", "Recognizes a greeting and a sign-off, and puts them on their own lines. Works in any app and in mixed languages.", sw("letters", st.letters, "Lay out letters"))}</div>
+    <div class="list sample"><div><h3>You say</h3><p>${SAID}</p></div><div><h3>Voxly writes</h3><p id="out"></p></div></div>
+    <section class="block"><header><h2>Styles by app</h2></header><div class="list">${st.styles.map((s) => `<button class="set" data-id="${esc(s.id)}"><span class="lead">${icon(STYLE_IC[s.id] || "type", 18)}<span style="min-width:0;flex:1"><span class="t" style="display:block">${esc(s.name)}</span><span class="d one" style="display:block;max-width:none">${esc(sum(s))}</span></span></span><span class="ctl">${s.enabled ? (s.polish ? "" : `<span class="tag">As heard</span>`) : `<span class="tag">Off</span>`}${icon("chevron-right", 16)}</span></button>`).join("")}</div></section>`);
+  const sample = () => ($("#out").textContent = sampleText($("#polish").checked, $("#letters").checked));
+  sample();
+  $("#polish").onchange = (e) => { save((s) => (s.polish = e.target.checked)); sample(); };
+  $("#letters").onchange = (e) => { save((s) => (s.letters = e.target.checked)); sample(); };
+  $$("[data-id]").forEach((c) => (c.onclick = () => editStyle(c.dataset.id)));
+}
+async function editStyle(id) {
+  const draft = structuredClone(S.settings.styles.find((x) => x.id === id));
+  if (!draft) return viewWriting();
+  const base = id === "default";
+  const used = base ? [] : await api("apps");
+  const has = (list, v) => list.some((a) => a.toLowerCase() === v.toLowerCase());
+  $("#scroll").scrollTop = 0;
+  const chips = (key) => draft[key].map((a, i) => `<span class="chip">${esc(key === "apps" ? appName(a) : a)}<button class="icon-btn" data-k="${key}" data-i="${i}" aria-label="Remove ${esc(a)}">${icon("x", 12)}</button></span>`).join("");
   const draw = () => {
-    $("#page").innerHTML = `
-      <button class="back" id="back">${icon("arrow-left", 15)} Formatting</button>
-      <div class="page-head"><div class="grow"><h1>${esc(draft.name)}</h1><p>${draft.id === "default" ? "Used for every app that has no style of its own." : "Used when one of these apps or sites is in front."}</p></div>
-        <button class="btn primary" id="savest">Save</button></div>
-      <div class="list">
-        ${draft.id === "default" ? "" : `<div class="settings-row"><div class="grow"><div class="t">Use this style</div><div class="d">Off: these apps fall back to “All apps”.</div></div><div class="ctl">${sw("en", draft.enabled, "Enabled")}</div></div>`}
-        <div class="settings-row"><div class="grow"><div class="t">AI polish</div><div class="d">Off: paste the raw transcript in these apps.</div></div><div class="ctl">${sw("pol", draft.polish, "AI polish")}</div></div>
-      </div>
-      <div class="field"><label for="prompt">Instructions for the AI</label><textarea class="input" id="prompt" rows="5">${esc(draft.prompt)}</textarea></div>
-      ${draft.id === "default" ? "" : `
-      <div class="field"><label>Apps (process name)</label><div class="chips">${chips(draft.apps, "apps")}</div>
-        <div style="display:flex;gap:8px;margin-top:4px"><input class="input" id="newapp" placeholder="e.g. ${MAC ? "Telegram" : "Telegram.exe"}" style="max-width:280px"><button class="btn sm" id="addapp">${icon("plus", 14)} Add</button></div></div>
-      <div class="field"><label>Websites (word in the browser tab title)</label><div class="chips">${chips(draft.sites, "sites")}</div>
-        <div style="display:flex;gap:8px;margin-top:4px"><input class="input" id="newsite" placeholder="e.g. Gmail" style="max-width:280px"><button class="btn sm" id="addsite">${icon("plus", 14)} Add</button></div></div>`}`;
-    $("#back").onclick = () => viewFormatting();
+    const suggest = used.filter((a) => !S.settings.styles.some((s) => s.id !== "default" && s.id !== id && has(s.apps, a)) && !has(draft.apps, a)).slice(0, 8);
+    show(`<button class="link" id="back" style="margin-bottom:10px">${icon("arrow-left", 15)}Writing</button>
+      ${head(esc(draft.name), base ? "Used in every app that has no style of its own." : "Used when one of these apps or websites is in front.", `<button class="btn primary" id="ok">Save</button>`)}
+      <div class="list">${base ? "" : set("Use this style", "Off: these apps use “Everywhere else”.", sw("en", draft.enabled, "Use this style"))}${set("Fix punctuation and wording", "Off: text appears here exactly as it was heard.", sw("pol", draft.polish, "Fix punctuation and wording"))}</div>
+      <div class="field"><label for="prompt">Style</label><p class="d">Describe the tone in your own words. Voxly keeps your meaning either way.</p><textarea class="input" id="prompt" rows="4" maxlength="800">${esc(draft.prompt)}</textarea></div>
+      ${base ? "" : `<div class="field"><div class="lbl">Apps</div><div class="chips">${chips("apps")}</div>${suggest.length ? `<p class="d" style="margin:12px 0 8px">You dictated in these apps too:</p><div class="chips">${suggest.map((a) => `<button class="chip" data-s="${esc(a)}">${icon("plus", 13)}${esc(appName(a))}</button>`).join("")}</div>` : ""}
+        <form class="adder" data-f="apps"><input class="input" placeholder="App name: Telegram" aria-label="App name"><button class="btn">Add</button></form></div>
+      <div class="field"><div class="lbl">Websites</div><p class="d">A word from the browser tab title.</p><div class="chips">${chips("sites")}</div><form class="adder" data-f="sites"><input class="input" placeholder="Gmail" aria-label="Website"><button class="btn">Add</button></form></div>`}`);
+    $("#back").onclick = viewWriting;
     $("#prompt").oninput = (e) => (draft.prompt = e.target.value);
     $("#pol").onchange = (e) => (draft.polish = e.target.checked);
     if ($("#en")) $("#en").onchange = (e) => (draft.enabled = e.target.checked);
-    $$(".chip .x").forEach((x) => (x.onclick = () => { draft[x.dataset.k].splice(Number(x.dataset.i), 1); draw(); }));
-    const add = (inp, key, fix) => { const v = $(inp).value.trim(); if (!v) return; const val = fix(v); if (!draft[key].some((a) => a.toLowerCase() === val.toLowerCase())) draft[key].push(val); draw(); };
-    if ($("#addapp")) {
-      $("#addapp").onclick = () => add("#newapp", "apps", (v) => (/\.exe$/i.test(v) ? v : v + ".exe"));
-      $("#addsite").onclick = () => add("#newsite", "sites", (v) => v);
-      $("#newapp").onkeydown = (e) => e.key === "Enter" && $("#addapp").click();
-      $("#newsite").onkeydown = (e) => e.key === "Enter" && $("#addsite").click();
-    }
-    $("#savest").onclick = () => save((st) => { const i = st.styles.findIndex((x) => x.id === draft.id); st.styles[i] = draft; });
+    $$("[data-k]").forEach((x) => (x.onclick = () => { draft[x.dataset.k].splice(x.dataset.i, 1); draw(); }));
+    $$("[data-s]").forEach((x) => (x.onclick = () => { draft.apps.push(x.dataset.s); draw(); }));
+    $$("[data-f]").forEach((f) => (f.onsubmit = (e) => {
+      e.preventDefault();
+      const key = f.dataset.f, v = $("input", f).value.trim();
+      if (!v) return;
+      const val = key === "apps" && !/\.exe$/i.test(v) ? v + ".exe" : v;
+      if (!has(draft[key], val)) draft[key].push(val);
+      draw(); $(`[data-f="${key}"] input`).focus();
+    }));
+    $("#ok").onclick = async () => { if (await save((s) => (s.styles[s.styles.findIndex((x) => x.id === id)] = draft))) viewWriting(); };
   };
   draw();
 }
 
-// ---------- Dictionary ----------
-async function viewDictionary() {
-  const d = S.settings.dictionary;
-  $("#page").innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Dictionary</h1><p>Names and terms Voxly should spell right. They are sent to Whisper as hints. Add “heard as” to replace a wrong spelling every time.</p></div></div>
-    <div class="add-row"><input class="input" id="term" placeholder="Correct spelling, e.g. Kubernetes" aria-label="Term"><input class="input" id="from" placeholder="Heard as (optional), e.g. кубернетис" aria-label="Heard as"><button class="btn primary" id="add">${icon("plus", 15)} Add</button></div>
-    <div class="toolbar"><div class="search">${icon("search", 16)}<input class="input" id="dq" placeholder="Search ${d.length} words" aria-label="Search dictionary"></div></div>
-    <div class="list" id="dl"></div>`;
-  const fill = () => {
-    const q = $("#dq").value.toLowerCase();
-    const list = S.settings.dictionary.map((x, i) => [x, i]).filter(([x]) => !q || x.term.toLowerCase().includes(q) || x.from.toLowerCase().includes(q)).reverse();
-    $("#dl").innerHTML = list.length ? list.map(([x, i]) => `<div class="row" style="min-height:52px"><div class="grow"><span class="t">${esc(x.term)}</span>${x.from ? ` <span class="arrow">← ${esc(x.from)}</span>` : ""}</div><button class="icon-btn" data-i="${i}" title="Remove">${icon("trash-2", 16)}</button></div>`).join("") : `<div class="empty"><b>${q ? "No matches" : "No words yet"}</b>Add a name or term above.</div>`;
-    $$("#dl [data-i]").forEach((b) => (b.onclick = () => save((s) => s.dictionary.splice(Number(b.dataset.i), 1), true).then(fill)));
-  };
-  $("#dq").oninput = fill;
-  const add = async () => {
-    const term = $("#term").value.trim(), from = $("#from").value.trim();
-    if (!term) return $("#term").focus();
-    if (await save((s) => { s.dictionary = s.dictionary.filter((x) => x.term.toLowerCase() !== term.toLowerCase() || x.from !== from); s.dictionary.push({ term, from }); }, true)) { $("#term").value = $("#from").value = ""; toast("Added"); fill(); }
-  };
-  $("#add").onclick = add;
-  $("#term").onkeydown = $("#from").onkeydown = (e) => e.key === "Enter" && add();
-  fill();
-}
-
-// ---------- Snippets ----------
-async function viewSnippets() {
-  const st = S.settings;
-  $("#page").innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Snippets</h1><p>Say the trigger phrase — or type it and press the marker key — and Voxly pastes the full text.</p></div></div>
-    <div class="list"><div class="settings-row"><div class="grow"><div class="t">Typed trigger key</div><div class="d">Type a one-word trigger, then press this key to expand it. Whole words only.</div></div>
-      <div class="ctl">${seg("marker", st.snippet_marker, [["", "Off"], ["tab", "Tab"], ["space", "Space"], ["rshift", "Right Shift"]])}</div></div></div>
-    <div class="section"><div class="add-row snip"><input class="input" id="trg" placeholder="Trigger, e.g. my email" aria-label="Trigger"><input class="input" id="txt" placeholder="Text to paste — {clipboard} {date} {time} work here" aria-label="Snippet text"><button class="btn primary" id="add">${icon("plus", 15)} Add</button></div>
-      <div class="chips" style="margin:-6px 0 16px">${["{clipboard}", "{date}", "{time}", "{datetime}"].map((v) => `<button class="chip" data-v="${v}">${v}</button>`).join("")}</div>
-      <div class="list" id="sl"></div></div>`;
-  bindSeg("marker", (v) => save((s) => (s.snippet_marker = v)));
-  $$(".chip[data-v]").forEach((c) => (c.onclick = () => { const i = $("#txt"); i.value += c.dataset.v; i.focus(); }));
-  const fill = () => {
-    const l = S.settings.snippets;
-    $("#sl").innerHTML = l.length ? l.map((x, i) => `<div class="row"><div style="width:200px;flex:none"><span class="key">${esc(x.trigger)}</span></div><div class="grow muted" style="white-space:pre-wrap;overflow:hidden;text-overflow:ellipsis;max-height:44px">${esc(x.text)}</div><button class="icon-btn" data-i="${i}" title="Remove">${icon("trash-2", 16)}</button></div>`).join("") : `<div class="empty"><b>No snippets yet</b>Try “my address”, “sign off” or “meeting link”.</div>`;
-    $$("#sl [data-i]").forEach((b) => (b.onclick = () => save((s) => s.snippets.splice(Number(b.dataset.i), 1), true).then(fill)));
-  };
-  const add = async () => {
-    const trigger = $("#trg").value.trim(), text = $("#txt").value;
-    if (!trigger || !text.trim()) return (trigger ? $("#txt") : $("#trg")).focus();
-    if (await save((s) => { s.snippets = s.snippets.filter((x) => x.trigger.toLowerCase() !== trigger.toLowerCase()); s.snippets.push({ trigger, text }); }, true)) { $("#trg").value = $("#txt").value = ""; toast("Snippet added"); fill(); }
-  };
-  $("#add").onclick = add;
-  $("#trg").onkeydown = (e) => e.key === "Enter" && $("#txt").focus();
-  $("#txt").onkeydown = (e) => e.key === "Enter" && add();
-  fill();
-}
-
-// ---------- Agent / Extensions (stage 3–4 fill these) ----------
-function viewAgent() {
-  if (window.AgentView) return window.AgentView();
-  $("#page").innerHTML = `<div class="page-head"><div class="grow"><h1>Agent</h1><p>Ask Voxly to do things on your PC by voice.</p></div></div><div class="note"><b>Coming next.</b> Agent mode is not enabled in this build yet.</div>`;
-}
-function viewExtensions() {
-  if (window.ExtView) return window.ExtView();
-  $("#page").innerHTML = `<div class="page-head"><div class="grow"><h1>Extensions</h1><p>Small tools you can call by shortcut or by voice.</p></div></div><div class="note"><b>Coming next.</b> Extensions are not enabled in this build yet.</div>`;
-}
-
 // ---------- Settings ----------
 const HOTKEYS = [
-  ["dictate", "Dictate", "Hold to talk. Double-tap to keep listening hands-free.", false],
-  ["handsfree", "Hands-free", "Starts listening without holding a key. Press the dictate key or Enter to finish.", true],
-  ["command", "Edit with voice", "Select text, hold and say what to change. Nothing selected: ask a question.", true],
-  ["agent", "Agent", `Hold and ask Voxly to do something on your ${PC}.`, true],
-  ["paste_last", "Paste last dictation", "Pastes your last result again.", true],
-  ["tasks", "Task panel", "Shows or hides the agent's task panel.", true],
+  ["dictate", "Dictate", "Hold and speak, release to paste.", false],
+  ["handsfree", "Hands-free", "Press once to start and once to finish.", true],
+  ["paste_last", "Paste last text", "Pastes the last dictation again.", true],
 ];
-let capturing = null;
-async function viewSettings() {
-  const st = S.settings;
-  const langs = [["ru", "Russian"], ["de", "German"], ["en", "English"], ["uk", "Ukrainian"], ["pl", "Polish"], ["fr", "French"], ["es", "Spanish"], ["it", "Italian"], ["tr", "Turkish"]];
-  const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
-  $("#page").innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Settings</h1></div></div>
-    ${permRows()}
-    <div class="section" style="margin-top:0"><header><h2>Shortcuts</h2></header><div class="list">
-      ${HOTKEYS.map(([k, t, d, clear]) => `<div class="settings-row"><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div><div class="ctl"><button class="btn capture" data-hk="${k}">${st.hotkeys[k] ? keyLabel(st.hotkeys[k]) : `<span class="faint">Not set</span>`}</button>${clear && st.hotkeys[k] ? `<button class="icon-btn" data-clr="${k}" title="Remove shortcut">${icon("x", 15)}</button>` : ""}</div></div>`).join("")}
-      <div class="settings-row"><div class="grow"><div class="t">Tap to keep listening</div><div class="d">How a short press of the dictate key starts hands-free mode.</div></div><div class="ctl">${seg("trig", st.toggle_trigger, [["double", "Double-tap"], ["single", "Single tap"]])}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Enter finishes hands-free</div><div class="d">While Voxly listens hands-free, Enter stops and pastes.</div></div><div class="ctl">${sw("enter", st.enter_stops, "Enter finishes hands-free")}</div></div>
-    </div></div>
-    <div class="section"><header><h2>Microphone</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">Input device</div><div class="d"><div class="meter" style="max-width:260px;margin-top:8px"><i id="lvl"></i></div></div></div><div class="ctl"><select class="input" id="mic">${opt("", "System default", st.microphone)}${S.mics.map((m) => opt(m, m, st.microphone)).join("")}</select><button class="btn sm" id="mtest">Test</button></div></div>
-    </div></div>
-    <div class="section"><header><h2>Language</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">Languages you speak</div><div class="d">Voxly detects which one you use, even mixed. Others are corrected to the nearest.</div></div></div>
-      <div style="padding:0 20px 16px"><div class="chips" id="langs">${langs.map(([c, l]) => `<button class="chip ${st.languages.includes(c) ? "on" : ""}" data-c="${c}" aria-pressed="${st.languages.includes(c)}">${l}</button>`).join("")}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Lock language</div><div class="d">Always recognise one language. Useful for very short phrases.</div></div><div class="ctl"><select class="input" id="lock">${opt("", "Auto-detect", st.language_lock)}${langs.map(([c, l]) => opt(c, l, st.language_lock)).join("")}</select></div></div>
-    </div></div>
-    <div class="section"><header><h2>Models</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">Speech recognition</div><div class="d">Falls back to the other Whisper model when Groq rate-limits.</div></div><div class="ctl"><select class="input" id="stt">${opt("whisper-large-v3", "Whisper large v3 — accurate", st.stt_model)}${opt("whisper-large-v3-turbo", "Whisper large v3 turbo — fast", st.stt_model)}</select></div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Polish</div><div class="d">Cleans up dictation. Small models are faster.</div></div><div class="ctl"><select class="input" id="llm">${["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"].map((m) => opt(m, m, st.llm_model)).join("")}</select></div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Edit and answers</div><div class="d">Used by “Edit with voice”.</div></div><div class="ctl"><select class="input" id="edm">${["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"].map((m) => opt(m, m, st.edit_model)).join("")}</select></div></div>
-    </div></div>
-    <div class="section"><header><h2>App</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">Launch at startup</div></div><div class="ctl">${sw("auto", st.autostart, "Launch at startup")}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Sounds</div><div class="d">Short tones when listening starts and stops.</div></div><div class="ctl">${sw("snd", st.sounds, "Sounds")}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Show idle pill</div><div class="d">A faint line at the bottom of the screen while Voxly waits. Hidden in full-screen apps.</div></div><div class="ctl">${sw("idle", st.pill_idle, "Show idle pill")}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Pill position</div></div><div class="ctl">${seg("pos", st.pill_position, [["bottom", "Bottom"], ["raised", "Raised"], ["high", "Higher"]])}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Theme</div></div><div class="ctl">${seg("thm", st.theme, [["dark", "Dark"], ["light", "Light"], ["system", "System"]])}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Keep dictation in clipboard</div><div class="d">Off: Voxly restores what you had copied after pasting.</div></div><div class="ctl">${sw("keep", st.keep_clipboard, "Keep dictation in clipboard")}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Paste where I started</div><div class="d">If you switch windows while talking, the text goes back to the window you started in.</div></div><div class="ctl">${sw("start", st.paste_to_start, "Paste where I started")}</div></div>
-    </div></div>
-    <div class="section"><header><h2>Privacy</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">Store history</div><div class="d">Saved only on this ${PC}. Off deletes the stored history.</div></div><div class="ctl">${sw("hist", st.store_history, "Store history")}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Keep audio recordings</div><div class="d">Off by default. Audio is sent to Groq for recognition and not kept.</div></div><div class="ctl">${sw("aud", st.store_audio, "Keep audio recordings")}</div></div>
-      <div class="settings-row"><div class="grow"><div class="t">Delete history after</div></div><div class="ctl"><select class="input" id="ret">${[[0, "Never"], [1, "1 day"], [7, "7 days"], [30, "30 days"], [90, "90 days"]].map(([v, l]) => `<option value="${v}" ${v === st.retention_days ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
-    </div></div>
-    <div class="section"><header><h2>Groq API key</h2></header><div class="list">
-      <div class="settings-row"><div class="grow"><div class="t">${S.has_key ? "Key saved" : "No key"}</div><div class="d">${S.has_key ? `Stored in ${VAULT}. Voxly never shows it. Dictation, editing and polishing use Groq; the agent's own provider and key are on the Agent page.` : "Voxly needs a free Groq key for speech recognition, editing and polishing. The agent's own provider is on the Agent page."}</div></div>
-        <div class="ctl"><button class="btn sm" id="getkey">${icon("external-link", 14)} Get a key</button>${S.has_key ? `<button class="btn sm danger" id="rmkey">Remove</button>` : ""}</div></div>
-      <div class="settings-row"><div class="grow"><input class="input" id="newkey" type="password" autocomplete="off" spellcheck="false" placeholder="${S.has_key ? "Paste a new key to replace it" : "gsk_…"}" aria-label="Groq API key"><div class="err-text" id="keyerr"></div></div><div class="ctl" style="align-self:flex-start"><button class="btn primary" id="setkey">Save key</button></div></div>
-    </div></div>
-    <div class="section" id="updbox"></div>
-    <p class="faint" style="font-size:12px;margin-top:28px">Voxly ${esc(S.version)} · Network: Groq only, plus what you turn on.</p>`;
+const TABS = [["voice", "Voice"], ["keys", "Shortcuts"], ["app", "App"], ["groq", "Groq"], ["data", "Data and privacy"]];
+function viewSettings() {
+  const t = (tab.settings ||= "voice");
+  show(`${head("Settings", "")}${seg("st", t, TABS, "tabs")}<div id="sb"></div>`);
+  bindSeg("st", (v) => { stopMic(); tab.settings = v; viewSettings(); });
+  ({ voice, keys, app: appTab, groq: groqTab, data })[t]();
+}
+const opts = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
+const flag = (id, key) => ($("#" + id).onchange = (e) => save((s) => (s[key] = e.target.checked)));
 
-  bindPerms();
-  showUpdate();
-  $$("[data-hk]").forEach((b) => (b.onclick = () => startCapture(b)));
-  $$("[data-clr]").forEach((b) => (b.onclick = () => save((s) => (s.hotkeys[b.dataset.clr] = "")).then(viewSettings)));
-  bindSeg("trig", (v) => save((s) => (s.toggle_trigger = v)));
-  $("#enter").onchange = (e) => save((s) => (s.enter_stops = e.target.checked));
-  $("#mic").onchange = (e) => save((s) => (s.microphone = e.target.value));
-  $("#mtest").onclick = () => (micTimer ? stopMicTest() : startMicTest($("#mic").value, $("#lvl"), $("#mtest")));
-  $$("#langs .chip").forEach((c) => (c.onclick = () => {
+function langChips(id) { return `<div class="chips" id="${id}">${Object.entries(LANGS).map(([c, l]) => `<button class="chip ${S.settings.languages.includes(c) ? "on" : ""}" data-c="${c}" aria-pressed="${S.settings.languages.includes(c)}">${l}</button>`).join("")}</div>`; }
+function bindLangs(id, after) {
+  $$(`#${id} .chip`).forEach((c) => (c.onclick = async () => {
     const code = c.dataset.c, has = S.settings.languages.includes(code);
     if (has && S.settings.languages.length === 1) return toast("Keep at least one language");
-    save((s) => (s.languages = has ? s.languages.filter((x) => x !== code) : [...s.languages, code])).then(() => { c.classList.toggle("on", !has); c.setAttribute("aria-pressed", !has); });
+    if (await save((s) => { s.languages = has ? s.languages.filter((x) => x !== code) : [...s.languages, code]; if (!s.languages.includes(s.language_lock)) s.language_lock = ""; }, true)) { c.classList.toggle("on", !has); c.setAttribute("aria-pressed", !has); if (after) after(); }
   }));
+}
+function voice() {
+  const st = S.settings;
+  $("#sb").innerHTML = `<div class="list">
+      ${set("Microphone", `<div class="meter" style="max-width:240px;margin-top:9px"><i id="lvl"></i></div>`, `<select class="input" id="mic" aria-label="Microphone">${opts([["", "System default"], ...S.mics.map((m) => [m, m])], st.microphone)}</select><button class="btn" id="mtest">Test</button>`)}
+      <div class="set col"><div class="t">Languages you speak</div><div class="d">Voxly detects them by itself, also inside one sentence. Fewer languages means fewer mistakes.</div>${langChips("langs")}</div>
+      ${set("Always use one language", "Helps when very short phrases are recognized in the wrong language.", `<select class="input" id="lock" aria-label="Always use one language"></select>`)}
+      ${set("Recognition", "Automatic takes the fastest model for short phrases and the most accurate one for longer speech.", `<select class="input" id="stt" aria-label="Recognition">${opts([["auto", "Automatic"], ["whisper-large-v3", "Accurate (large v3)"], ["whisper-large-v3-turbo", "Fast (v3 turbo)"]], st.stt_model)}</select>`)}
+    </div>`;
+  const lock = () => ($("#lock").innerHTML = opts([["", "Detect automatically"], ...S.settings.languages.map((c) => [c, LANGS[c] || c])], S.settings.language_lock));
+  lock(); bindLangs("langs", lock);
+  $("#mic").onchange = (e) => { stopMic(); save((s) => (s.microphone = e.target.value)); };
+  $("#mtest").onclick = () => (micTimer ? stopMic() : startMic($("#mic").value, $("#lvl"), $("#mtest")));
   $("#lock").onchange = (e) => save((s) => (s.language_lock = e.target.value));
   $("#stt").onchange = (e) => save((s) => (s.stt_model = e.target.value));
-  $("#llm").onchange = (e) => save((s) => (s.llm_model = e.target.value));
-  $("#edm").onchange = (e) => save((s) => (s.edit_model = e.target.value));
-  $("#auto").onchange = (e) => save((s) => (s.autostart = e.target.checked));
-  $("#snd").onchange = (e) => save((s) => (s.sounds = e.target.checked));
-  $("#idle").onchange = (e) => save((s) => (s.pill_idle = e.target.checked));
-  bindSeg("pos", (v) => save((s) => (s.pill_position = v)));
-  bindSeg("thm", (v) => save((s) => (s.theme = v)));
-  $("#keep").onchange = (e) => save((s) => (s.keep_clipboard = e.target.checked));
-  $("#start").onchange = (e) => save((s) => (s.paste_to_start = e.target.checked));
-  $("#hist").onchange = (e) => {
-    if (!e.target.checked) { e.target.checked = true; return confirmBox("Turn off history?", `Voxly stops saving dictations and deletes the history stored on this ${PC}.`, "Turn off", () => save((s) => (s.store_history = false)).then(viewSettings)); }
-    save((s) => (s.store_history = true));
-  };
-  $("#aud").onchange = (e) => save((s) => (s.store_audio = e.target.checked));
-  $("#ret").onchange = (e) => save((s) => (s.retention_days = Number(e.target.value)));
-  $("#getkey").onclick = () => api("open_url", { url: "https://console.groq.com/keys" });
-  if ($("#rmkey")) $("#rmkey").onclick = () => confirmBox("Remove the Groq key?", "Voxly stops working until you add a key again.", "Remove key", async () => { await api("key_clear"); S = await api("state"); viewSettings(); });
-  $("#setkey").onclick = async () => {
-    const k = $("#newkey").value.trim();
-    $("#keyerr").textContent = "";
-    $("#setkey").disabled = true; $("#setkey").textContent = "Checking…";
-    try { await api("key_set", { key: k }); $("#newkey").value = ""; S = await api("state"); toast("Key saved"); viewSettings(); }
-    catch (e) { $("#keyerr").textContent = String(e); $("#setkey").disabled = false; $("#setkey").textContent = "Save key"; }
-  };
 }
-
-function startCapture(btn) {
-  if (capturing) return;
-  capturing = btn.dataset.hk;
-  btn.classList.add("wait"); btn.innerHTML = "Press keys…";
-  api("capture_start");
+let capturing = null;
+function keys() {
+  const st = S.settings;
+  $("#sb").innerHTML = `<div class="list">${HOTKEYS.map(([k, t, d, clear]) => set(t, d, `<button class="btn capture" data-hk="${k}" aria-label="Change shortcut: ${t}">${st.hotkeys[k] ? keyLabel(st.hotkeys[k]) : `<span class="faint">Not set</span>`}</button>${clear ? `<button class="icon-btn" data-clr="${k}" title="Remove shortcut" aria-label="Remove shortcut: ${t}" ${st.hotkeys[k] ? "" : `style="visibility:hidden"`}>${icon("x", 15)}</button>` : `<span style="width:32px"></span>`}`)).join("")}
+      ${set("Hands-free with the dictate key", "A short press keeps Voxly listening until you press again.", seg("trig", st.toggle_trigger, [["double", "Double tap"], ["single", "Single tap"]]))}
+      ${set("Enter finishes hands-free", "Enter stops listening and pastes the text.", sw("enter", st.enter_stops, "Enter finishes hands-free"))}</div>
+    <div class="err-text" id="kerr" role="alert"></div><p class="keys">Click a shortcut and press the new keys. Esc keeps the old one.</p>`;
+  $$("[data-hk]").forEach((b) => (b.onclick = () => { if (capturing) return; capturing = b.dataset.hk; b.classList.add("wait"); b.textContent = "Press keys…"; $("#kerr").textContent = ""; api("capture_start"); }));
+  $$("[data-clr]").forEach((b) => (b.onclick = () => setKey(b.dataset.clr, "")));
+  bindSeg("trig", (v) => save((s) => (s.toggle_trigger = v)));
+  flag("enter", "enter_stops");
 }
-on("hotkey-captured", async (name) => {
+async function setKey(k, v) {
+  const next = structuredClone(S.settings);
+  next.hotkeys[k] = v;
+  let err = "";
+  try { S = await api("settings_set", { settings: next }); } catch (e) { err = String(e); }
+  if (page !== "settings" || tab.settings !== "keys") return;
+  keys();
+  $("#kerr").textContent = err;
+  $(`[data-hk="${k}"]`).focus();
+}
+on("hotkey-captured", (name) => {
   const k = capturing; capturing = null;
   if (!k) return;
-  if (name === "Esc" || !name) { viewSettings(); return; }
-  if (name.startsWith("!unsafe:")) { toast(`“${name.slice(8)}” alone would fire while you type. Hold Ctrl, ${ALT} or ${WIN} with it.`); VIEWS[page] ? VIEWS[page]() : viewSettings(); return; }
-  await save((s) => (s.hotkeys[k] = name));
-  if (page === "settings" || page === "extensions") VIEWS[page]();
+  if (!name || name === "Esc") return setKey(k, S.settings.hotkeys[k]);
+  if (name.startsWith("!unsafe:")) { keys(); return ($("#kerr").textContent = `“${name.slice(8)}” alone would fire while you type. Hold Ctrl, ${ALT} or Shift with it.`); }
+  setKey(k, name);
 });
+function appTab() {
+  const st = S.settings;
+  $("#sb").innerHTML = `<div class="list">
+      ${set("Theme", "", seg("thm", st.theme, [["system", "System"], ["dark", "Dark"], ["light", "Light"]]))}
+      ${set("Start with " + (MAC ? "macOS" : "Windows"), "", sw("auto", st.autostart, "Start with the system"))}
+      ${set("Sounds", "Short tones when listening starts and stops.", sw("snd", st.sounds, "Sounds"))}
+      ${set("Pill while waiting", "A thin line at the edge of the screen. Hidden in full-screen apps.", sw("idle", st.pill_idle, "Pill while waiting"))}
+      ${set("Pill position", "", seg("pos", st.pill_position, [["bottom", "Bottom"], ["raised", "Raised"], ["high", "High"]]))}</div>
+    <div class="list block">
+      ${set("Paste where I started", "If you switch windows while speaking, the text still goes to the first one.", sw("start", st.paste_to_start, "Paste where I started"))}
+      ${set("Leave the text in the clipboard", "Off: Voxly puts back what you had copied before.", sw("keep", st.keep_clipboard, "Leave the text in the clipboard"))}</div>
+    <div class="list block" id="upd"></div>`;
+  bindSeg("thm", (v) => save((s) => (s.theme = v)));
+  bindSeg("pos", (v) => save((s) => (s.pill_position = v)));
+  flag("auto", "autostart"); flag("snd", "sounds"); flag("idle", "pill_idle"); flag("keep", "keep_clipboard"); flag("start", "paste_to_start");
+  update();
+}
+async function update(u) {
+  if (!$("#upd")) return;
+  u = u || (await api("update_status"));
+  const box = $("#upd");
+  if (!box || !u) return;
+  const text = u.enabled ? { idle: "Voxly looks for new versions by itself.", checking: "Checking…", latest: "This is the latest version.", downloading: `Downloading ${esc(u.version)}…`, ready: `Version ${esc(u.version)} is ready. It installs when you quit Voxly.`, error: "The update didn't work. Voxly tries again later." }[u.state] : "This build is updated by hand.";
+  box.innerHTML = set(`Voxly ${esc(u.current)}`, text, u.enabled ? `<button class="btn ${u.state === "ready" ? "primary" : ""}" id="ugo" ${["checking", "downloading"].includes(u.state) ? "disabled" : ""}>${u.state === "ready" ? "Restart now" : "Check for updates"}</button>` : "");
+  if ($("#ugo")) $("#ugo").onclick = () => api(u.state === "ready" ? "update_install" : "update_check").catch(fail);
+}
+async function groqTab() {
+  S = await api("state");
+  if (!$("#sb") || tab.settings !== "groq") return;
+  const names = { "whisper-large-v3": "Speech, accurate", "whisper-large-v3-turbo": "Speech, fast", "qwen/qwen3.8-27b": "Text, first choice", "openai/gpt-oss-120b": "Text, second", "openai/gpt-oss-20b": "Text, third" };
+  const rows = [...S.limits.listen, ...S.limits.edit].map((l) => `<span>${names[l.model] || esc(l.model)}</span><span class="meter still"><i style="width:${l.left === null ? 0 : Math.round((l.left / l.limit) * 100)}%"></i></span><span class="num">${l.left === null ? "not used yet" : `${l.left} of ${l.limit}`}</span>`).join("");
+  $("#sb").innerHTML = `<div class="list">
+      ${set(S.has_key ? "Your key is saved" : "No key yet", S.has_key ? `It is stored in ${VAULT} and never shown again.` : "Voxly needs a free Groq key to recognize speech.", `<button class="btn" id="getkey">${icon("external-link", 14)}Get a key</button>${S.has_key ? `<button class="btn danger" id="rmkey">Remove</button>` : ""}`)}
+      <div class="set col"><form class="adder" id="kf" style="margin:0;max-width:none"><input class="input" id="newkey" type="password" autocomplete="off" spellcheck="false" placeholder="${S.has_key ? "Paste a new key to replace it" : "gsk_…"}" aria-label="Groq key"><button class="btn primary" id="setkey">Save key</button></form><div class="err-text" id="keyerr" role="alert"></div></div></div>
+    <div class="list block"><div class="set col"><div class="t">Free requests left</div><div class="d">Groq counts each model separately over the last 24 hours. When one runs out, Voxly switches to the next.</div><div class="quota">${rows}</div></div></div>`;
+  $("#getkey").onclick = () => api("open_url", { url: "https://console.groq.com/keys" });
+  if ($("#rmkey")) $("#rmkey").onclick = () => confirmBox("Remove the Groq key?", "Voxly can't recognize speech until you add a key again.", "Remove key", async () => { S = await api("key_clear"); groqTab(); });
+  $("#kf").onsubmit = async (e) => {
+    e.preventDefault();
+    const b = $("#setkey");
+    b.disabled = true; b.textContent = "Checking…"; $("#keyerr").textContent = "";
+    try { S = await api("key_set", { key: $("#newkey").value }); toast("Key saved"); groqTab(); } catch (x) { $("#keyerr").textContent = String(x); b.disabled = false; b.textContent = "Save key"; }
+  };
+}
+function data() {
+  const st = S.settings;
+  $("#sb").innerHTML = `<div class="list">
+      ${set("Save history", `Only on this ${PC}.`, sw("hist", st.store_history, "Save history"))}
+      ${set("Delete history after", "", `<select class="input" id="ret" aria-label="Delete history after">${opts([[0, "Never"], [1, "1 day"], [7, "7 days"], [30, "30 days"], [90, "90 days"]], st.retention_days)}</select>`)}
+      ${set("Save recordings", "Lets you listen again. Failed dictations are always saved until you retry or delete them.", sw("aud", st.store_audio, "Save recordings"))}</div>
+    <div class="list block"><div class="set col"><div class="t">What leaves this ${PC}</div><table><tr><td>Your voice</td><td>To Groq, to be turned into text.</td></tr><tr><td>The text and your word list</td><td>To Groq, when “Fix punctuation and wording” is on.</td></tr><tr><td>Update check</td><td>To GitHub, without any data about you.</td></tr><tr><td>Everything else</td><td>Stays here. No account, no statistics, no ads.</td></tr></table></div></div>
+    <div class="list block">
+      ${set("Settings file", "Styles, dictionary, snippets and shortcuts. The key is not included.", `<button class="btn" id="exp">Export</button><button class="btn" id="imp">Import</button><input type="file" id="file" accept=".json,application/json" hidden>`)}
+      ${set("Reset settings", "Back to the defaults. Your dictionary, snippets and history stay.", `<button class="btn" id="rst">Reset</button>`)}
+      ${set("Delete everything", "History, recordings, dictionary, snippets, settings and the Groq key.", `<button class="btn danger" id="wipe">Delete everything</button>`)}</div>
+    <p class="keys path">${esc(S.dir)}</p>`;
+  $("#hist").onchange = (e) => {
+    if (e.target.checked) return save((s) => (s.store_history = true));
+    e.target.checked = true;
+    confirmBox("Turn off history?", `New dictations won't be saved, and the history on this ${PC} is deleted.`, "Turn off and delete", () => save((s) => (s.store_history = false)).then(viewSettings));
+  };
+  flag("aud", "store_audio");
+  $("#ret").onchange = (e) => save((s) => (s.retention_days = Number(e.target.value)));
+  $("#exp").onclick = () => api("settings_export").then((p) => toast(`Saved to ${p}`, null, null, 5000)).catch(fail);
+  $("#imp").onclick = () => $("#file").click();
+  $("#file").onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const text = await f.text();
+    e.target.value = "";
+    confirmBox("Import settings?", `Your current styles, dictionary, snippets and shortcuts are replaced by “${f.name}”.`, "Import", async () => { S = await api("settings_import", { text }); applyTheme(); toast("Settings imported"); viewSettings(); });
+  };
+  $("#rst").onclick = () => confirmBox("Reset settings?", "Shortcuts, styles and options go back to the defaults. Dictionary, snippets, history and the key stay.", "Reset", async () => { S = await api("settings_reset"); applyTheme(); toast("Settings reset"); viewSettings(); });
+  $("#wipe").onclick = () => confirmBox("Delete everything?", `Voxly forgets everything it saved on this ${PC}, including your Groq key. This can't be undone.`, "Delete everything", async () => { S = await api("wipe"); applyTheme(); go("home"); onboarding(0); });
+}
 
-let micTimer = 0, micBtn = null;
-async function startMicTest(device, bar, btn) {
-  try { await api("mic_start", { device }); } catch (e) { return toast(String(e)); }
+// ---------- microphone check ----------
+let micTimer = 0, micBtn = null, micRun = 0;
+async function startMic(device, bar, btn) {
+  const run = ++micRun;
+  try { await api("mic_start", { device }); } catch (e) { return fail(e); }
+  if (run !== micRun) return;
   micBtn = btn; if (btn) btn.textContent = "Stop";
   const t0 = Date.now();
   micTimer = setInterval(async () => {
     const v = await api("mic_level");
     if (bar) bar.style.width = Math.min(100, v * 260) + "%";
-    if (Date.now() - t0 > 15000) stopMicTest();
+    if (btn && Date.now() - t0 > 15000) stopMic();
   }, 60);
 }
-function stopMicTest() {
+function stopMic() {
+  micRun++;
   if (!micTimer) return;
   clearInterval(micTimer); micTimer = 0;
   api("mic_stop");
-  if (micBtn) micBtn.textContent = "Test";
-  $$(".meter i").forEach((i) => (i.style.width = "0"));
+  if (micBtn && micBtn.isConnected) micBtn.textContent = "Test";
+  $$(".meter:not(.still) i").forEach((i) => (i.style.width = "0"));
 }
 
-// ---------- modal ----------
+// ---------- dialogs ----------
+let back = null;
+function dialog(html, onEsc) {
+  if (!$("#layer").innerHTML) back = document.activeElement;
+  $("#layer").innerHTML = `<div class="scrim"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="mt">${html}</div></div>`;
+  $(".app").inert = true;
+  $(".scrim").onkeydown = (e) => { if (e.key === "Escape" && onEsc) { e.stopPropagation(); onEsc(); } };
+}
+function closeDialog() { $("#layer").innerHTML = ""; $(".app").inert = false; if (back && back.isConnected) back.focus(); back = null; }
 function confirmBox(title, text, ok, fn) {
-  $("#layer").innerHTML = `<div class="scrim"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="mt"><h3 id="mt">${esc(title)}</h3><p class="muted" style="margin:0">${esc(text)}</p>
-    <div class="foot"><span></span><div style="display:flex;gap:8px"><button class="btn" id="mc">Cancel</button><button class="btn primary" id="mo">${esc(ok)}</button></div></div></div></div>`;
-  const close = () => ($("#layer").innerHTML = "");
-  $("#mc").onclick = close; $("#mo").onclick = () => { close(); fn(); };
-  $("#mo").focus();
-  $(".scrim").onkeydown = (e) => e.key === "Escape" && close();
+  dialog(`<h2 id="mt">${esc(title)}</h2><p>${esc(text)}</p><div class="foot"><button class="btn" id="mc">Cancel</button><button class="btn primary" id="mo">${esc(ok)}</button></div>`, closeDialog);
+  $("#mc").onclick = closeDialog;
+  $("#mo").onclick = () => { closeDialog(); Promise.resolve(fn()).catch(fail); };
+  $("#mc").focus();
 }
 
-// ---------- onboarding ----------
-function onbArt(step) {
-  const a = "#7CF0A6";
-  const bars = (x, y, hs) => hs.map((h, i) => `<rect x="${x + i * 10}" y="${y + (32 - h) / 2}" width="5" height="${h}" rx="2.5" fill="${a}"/>`).join("");
-  const svgs = [
-    // key + voice
-    `<svg width="320" height="96" viewBox="0 0 320 96" fill="none" aria-hidden="true"><rect x="34" y="30" width="150" height="36" rx="18" stroke="rgba(255,255,255,.26)" stroke-width="1.5"/><circle cx="56" cy="48" r="5" fill="${a}"/><circle cx="72" cy="48" r="5" fill="rgba(255,255,255,.22)"/><circle cx="88" cy="48" r="5" fill="rgba(255,255,255,.22)"/><circle cx="104" cy="48" r="5" fill="rgba(255,255,255,.22)"/><rect x="122" y="41" width="48" height="14" rx="7" fill="rgba(255,255,255,.14)"/>${bars(206, 48, [14, 26, 38, 22, 32, 16])}</svg>`,
-    // microphone
-    `<svg width="320" height="96" viewBox="0 0 320 96" fill="none" aria-hidden="true"><rect x="74" y="8" width="32" height="54" rx="16" fill="${a}"/><path d="M60 46c0 16.6 13.4 30 30 30s30-13.4 30-30" stroke="rgba(255,255,255,.3)" stroke-width="1.5" stroke-linecap="round"/><path d="M90 76v10M74 86h32" stroke="rgba(255,255,255,.3)" stroke-width="1.5" stroke-linecap="round"/><rect x="152" y="42" width="110" height="12" rx="6" fill="rgba(255,255,255,.08)"/><rect x="152" y="42" width="72" height="12" rx="6" fill="${a}"/><circle cx="288" cy="48" r="17" stroke="rgba(255,255,255,.2)" stroke-width="1.5"/><path d="M281 48l5 5 9-10" stroke="${a}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-    // try it: text field + pill
-    `<svg width="320" height="96" viewBox="0 0 320 96" fill="none" aria-hidden="true"><rect x="34" y="14" width="252" height="44" rx="12" stroke="rgba(255,255,255,.2)" stroke-width="1.5"/><rect x="50" y="28" width="120" height="7" rx="3.5" fill="rgba(255,255,255,.3)"/><rect x="50" y="41" width="176" height="7" rx="3.5" fill="rgba(255,255,255,.14)"/><rect x="80" y="68" width="160" height="14" rx="7" fill="rgba(255,255,255,.07)"/>${bars(104, 75, [5, 9, 13, 8, 11, 6, 10, 6])}</svg>`,
-    // shortcuts
-    `<svg width="320" height="96" viewBox="0 0 320 96" fill="none" aria-hidden="true"><rect x="36" y="28" width="74" height="40" rx="10" stroke="rgba(255,255,255,.24)" stroke-width="1.5"/><rect x="124" y="28" width="106" height="40" rx="10" stroke="${a}" stroke-width="1.5" fill="rgba(124,240,166,.10)"/><rect x="244" y="28" width="42" height="40" rx="10" stroke="rgba(255,255,255,.24)" stroke-width="1.5"/><path d="M54 48h38M150 48h54M256 48h18" stroke="rgba(255,255,255,.4)" stroke-width="2" stroke-linecap="round"/><path d="M160 42l8 6-8 6" stroke="${a}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  ];
-  return svgs[step] || "";
-}
-function onboarding(step = 0) {
-  const steps = 4;
-  const bar = `<div class="steps">${Array.from({ length: steps }, (_, i) => `<i class="${i <= step ? "on" : ""}"></i>`).join("")}</div>`;
+// ---------- first run: key, microphone, first sentence ----------
+let step = 0;
+function onboarding(n = 0) {
+  step = n;
+  stopMic();
   const h = S.settings.hotkeys;
   const bodies = [
-    `<h3>Connect Groq</h3><p class="muted" style="margin:0 0 16px">Voxly turns speech into text with Groq. Create a free API key and paste it here. It is stored in ${VAULT}. The agent can use any provider later — in Agent → Settings.</p>
-     <div style="display:flex;gap:8px"><input class="input" id="okey" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_…" aria-label="Groq API key"><button class="btn" id="oget">${icon("external-link", 14)} Get a key</button></div><div class="err-text" id="oerr">${S.has_key ? '<span class="ok-text">A key is already saved. You can continue.</span>' : ""}</div>`,
-    `<h3>Check your microphone</h3><p class="muted" style="margin:0 0 16px">Say something. The bar should move.</p>
-     <select class="input" id="omic"><option value="">System default</option>${S.mics.map((m) => `<option ${m === S.settings.microphone ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
-     <div class="meter" style="margin-top:16px"><i id="olvl"></i></div>`,
-    `${permRows(true)}<h3>Try it</h3><p class="muted" style="margin:0 0 16px">Click into the box, hold ${keyLabel(h.dictate)} and say a sentence. Release to paste.</p>
-     <textarea class="input" id="otry" rows="4" placeholder="Your words land here"></textarea><div class="ok-text" id="ook"></div>`,
-    `<h3>You're set</h3><p class="muted" style="margin:0 0 16px">Voxly lives in the ${MAC ? "menu bar" : "tray"}. These keys work in every app:</p>
-     <div class="list">${HOTKEYS.filter(([k]) => h[k]).map(([k, t, d]) => `<div class="row" style="min-height:52px"><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div>${keyLabel(h[k])}</div>`).join("")}</div>`,
+    `<h2 id="mt">Connect Groq</h2><p>Groq turns your speech into text. Create a free key and paste it here. It is stored in ${VAULT}.</p>
+     <form class="adder" id="of" style="max-width:none"><input class="input" style="margin:0" id="okey" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_…" aria-label="Groq key"><button type="button" class="btn" style="height:36px" id="oget">${icon("external-link", 14)}Get a key</button></form><div class="err-text" id="oerr" role="alert"></div>${S.has_key ? `<div class="ok-text">A key is already saved. You can continue.</div>` : ""}`,
+    `<h2 id="mt">Microphone and languages</h2><p>Say something. The bar should move.</p><div class="meter" style="margin-top:14px"><i id="olvl"></i></div>
+     <select class="input" id="omic" aria-label="Microphone">${opts([["", "System default microphone"], ...S.mics.map((m) => [m, m])], S.settings.microphone)}</select><p style="margin-top:18px">Which languages do you speak?</p>${langChips("olangs")}`,
+    `<h2 id="mt">Say your first sentence</h2><p>Click into the box, hold ${keyLabel(h.dictate)}, speak and release.</p><textarea class="input" id="otry" rows="4" aria-label="Try dictation here"></textarea><div class="ok-text" id="ook" role="status"></div>
+     <p style="margin-top:14px">It works the same in every app. ${S.settings.toggle_trigger === "double" ? "Double-tap" : "Tap"} the key to speak with your hands free. Voxly stays in the ${MAC ? "menu bar" : "tray"} when you close this window.</p>`,
   ];
-  $("#layer").innerHTML = `<div class="scrim"><div class="modal onb" role="dialog" aria-modal="true">${bar}<div class="onb-art">${onbArt(step)}</div><div class="onb-step">${bodies[step]}</div>
-    <div class="foot"><button class="btn" id="oback" ${step ? "" : "style='visibility:hidden'"}>Back</button><button class="btn primary" id="onext">${step === steps - 1 ? "Start using Voxly" : "Continue"}</button></div></div></div>`;
-  stopMicTest();
-  if (step === 0) $("#oget").onclick = () => api("open_url", { url: "https://console.groq.com/keys" });
-  if (step === 1) { startMicTest($("#omic").value, $("#olvl"), null); $("#omic").onchange = (e) => { stopMicTest(); save((s) => (s.microphone = e.target.value), true); startMicTest(e.target.value, $("#olvl"), null); }; }
-  bindPerms();
-  if (step === 2) setTimeout(() => $("#otry").focus(), 50);
-  $("#oback").onclick = () => onboarding(step - 1);
+  dialog(`<div class="steps">Step ${n + 1} of 3</div>${bodies[n]}<div class="foot">${n ? `<button class="btn far" id="oback">Back</button>` : ""}<button class="btn primary" id="onext">${n === 2 ? "Start using Voxly" : "Continue"}</button></div>`);
+  if (n) $("#oback").onclick = () => onboarding(n - 1);
+  if (n === 0) { $("#oget").onclick = () => api("open_url", { url: "https://console.groq.com/keys" }); $("#of").onsubmit = (e) => { e.preventDefault(); $("#onext").click(); }; $("#okey").focus(); }
+  if (n === 1) { startMic($("#omic").value, $("#olvl"), null); bindLangs("olangs"); $("#omic").onchange = (e) => { stopMic(); save((s) => (s.microphone = e.target.value), true); startMic(e.target.value, $("#olvl"), null); }; }
+  if (n === 2) $("#otry").focus();
   $("#onext").onclick = async () => {
-    if (step === 0) {
+    const b = $("#onext");
+    if (n === 0) {
       const k = $("#okey").value.trim();
+      if (!k && !S.has_key) { $("#oerr").textContent = "Paste your Groq key to continue."; return $("#okey").focus(); }
       if (k) {
-        $("#onext").disabled = true; $("#onext").textContent = "Checking…";
-        try { await api("key_set", { key: k }); S = await api("state"); } catch (e) { $("#oerr").textContent = String(e); $("#onext").disabled = false; $("#onext").textContent = "Continue"; return; }
-      } else if (!S.has_key) { $("#oerr").textContent = "Paste your Groq key to continue."; return; }
+        b.disabled = true; b.textContent = "Checking…";
+        try { S = await api("key_set", { key: k }); } catch (e) { $("#oerr").textContent = String(e); b.disabled = false; b.textContent = "Continue"; return; }
+      }
     }
-    if (step === steps - 1) { stopMicTest(); await api("onboarded"); S = await api("state"); $("#layer").innerHTML = ""; go("home"); return; }
-    onboarding(step + 1);
+    if (n < 2) return onboarding(n + 1);
+    S = await api("onboarded");
+    closeDialog(); go("home");
   };
 }
+
+// ---------- events ----------
 on("history-changed", () => {
-  if ($("#ook")) $("#ook").textContent = "It works. Release, pause, and Voxly pastes — in any app.";
-  if (page === "home" && !$("#layer").innerHTML) viewHome();
+  if ($("#ook")) $("#ook").textContent = "It works. This is all you need to know.";
+  if (opened.id || $("#layer").innerHTML) return; // never close an editor under the user's hands
+  if (page === "home") viewHome();
   if (page === "history") fillHistory();
 });
-on("update-status", showUpdate);
-on("tasks-changed", () => page === "agent" && !$("#layer").innerHTML && viewAgent());
-on("settings-changed", async () => { S = await api("state"); applyTheme(); renderChrome(); });
-on("navigate", (p) => p && go(p));
+on("settings-changed", async () => { S = await api("state"); applyTheme(); });
+on("update-status", (u) => { update(u); if (page === "home" && u.state === "ready" && !opened.id) viewHome(); });
+// macOS: the notice about Accessibility goes away as soon as the permission is there
+setInterval(async () => {
+  if (!S || !S.perms || S.perms.accessibility || document.hidden) return;
+  S = await api("state");
+  if (S.perms.accessibility && page === "home" && !$("#layer").innerHTML) viewHome();
+}, 2000);
 
-const VIEWS = { home: viewHome, history: viewHistory, formatting: () => viewFormatting(), dictionary: viewDictionary, snippets: viewSnippets, agent: viewAgent, extensions: viewExtensions, settings: viewSettings };
+const VIEWS = { home: viewHome, history: viewHistory, dictionary: viewDictionary, writing: viewWriting, settings: viewSettings };
 
-// ---------- boot ----------
 (async function boot() {
   S = await api("state");
-  $("#w-min").innerHTML = icon("minus", 16); $("#w-max").innerHTML = icon("square", 13); $("#w-close").innerHTML = icon("x", 16);
-  $("#w-min").onclick = () => api("win", { action: "min" });
-  $("#w-max").onclick = () => api("win", { action: "max" });
-  $("#w-close").onclick = () => api("win", { action: "close" });
-  $("#theme").onclick = () => { const dark = document.documentElement.dataset.theme === "dark"; save((s) => (s.theme = dark ? "light" : "dark"), true); };
+  for (const [id, ic, s, action] of [["w-min", "minus", 16, "min"], ["w-max", "square", 13, "max"], ["w-close", "x", 16, "close"]]) { $("#" + id).innerHTML = icon(ic, s); $("#" + id).onclick = () => { api("win", { action }); }; }
+  $("#theme").onclick = () => save((s) => (s.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"), true);
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => S.settings.theme === "system" && applyTheme());
   applyTheme();
-  addEventListener("hashchange", () => { const p = location.hash.slice(1); if (VIEWS[p]) go(p); });
-  const want = (location.hash || "").slice(1);
-  go(VIEWS[want] ? want : "home");
+  const [p, sub] = location.hash.slice(1).split("/");
+  go(p || "home", sub);
   if (!S.settings.onboarded || !S.has_key) onboarding(0);
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && /^[1-8]$/.test(e.key)) { e.preventDefault(); go(PAGES[Number(e.key) - 1][0]); }
+    if (!(e.ctrlKey || e.metaKey) || $("#layer").innerHTML) return;
+    if (/^[1-5]$/.test(e.key)) { e.preventDefault(); go(PAGES[e.key - 1][0]); }
+    if (e.key.toLowerCase() === "f") { e.preventDefault(); if (page !== "history") go("history"); $("#q")?.focus(); }
   });
 })();

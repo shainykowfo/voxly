@@ -1,81 +1,44 @@
-//! Ключи провайдеров — только в Windows Credential Manager или macOS Keychain (запись «Voxly/<provider>»).
-//! Никогда не логируются. Groq — «Voxly/groq» (совместимо с 0.2).
+//! Ключ Groq — только в Windows Credential Manager или macOS Keychain (запись «Voxly/groq»). Никогда не логируется.
 
-pub const PROVIDERS: &[&str] = &["groq", "openrouter", "openai", "anthropic", "gemini", "ollama"];
-
-fn target_of(provider: &str) -> Option<String> {
-    let p = provider.trim().to_lowercase();
-    if PROVIDERS.contains(&p.as_str()) && p != "ollama" {
-        Some(format!("Voxly/{p}"))
-    } else {
-        None
-    }
-}
+const TARGET: &str = "Voxly/groq";
 
 #[cfg_attr(windows, path = "win/secret.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/secret.rs")]
 mod os;
 
-pub fn read(provider: &str) -> Option<String> {
-    os::read(&target_of(provider)?).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+pub fn read() -> Option<String> {
+    os::read(TARGET).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-pub fn write(provider: &str, key: &str) -> Result<(), String> {
-    os::write(&target_of(provider).ok_or("Unknown provider")?, key.trim())
+pub fn write(key: &str) -> Result<(), String> {
+    os::write(TARGET, key.trim())
 }
 
-pub fn delete(provider: &str) {
-    if let Some(t) = target_of(provider) {
-        os::delete(&t);
+pub fn delete() {
+    os::delete(TARGET);
+}
+
+/// Ключ Groq и ключи других сервисов, которые хранили версии с агентом (0.3).
+pub fn delete_all() {
+    delete();
+    for p in ["openrouter", "openai", "anthropic", "gemini"] {
+        os::delete(&format!("Voxly/{p}"));
     }
 }
 
-/// Похоже ли на ключ провайдера (без сети): префикс и отсутствие пробелов.
-pub fn looks_valid(provider: &str, k: &str) -> bool {
+/// Похоже ли на ключ Groq (без сети).
+pub fn looks_valid(k: &str) -> bool {
     let k = k.trim();
-    if k.len() < 16 || k.contains(char::is_whitespace) {
-        return false;
-    }
-    match provider.trim().to_lowercase().as_str() {
-        "groq" => k.starts_with("gsk_"),
-        "openrouter" => k.starts_with("sk-or-"),
-        "openai" => k.starts_with("sk-") && !k.starts_with("sk-or-") && !k.starts_with("sk-ant-"),
-        "anthropic" => k.starts_with("sk-ant-"),
-        "gemini" => k.starts_with("AIza"),
-        "ollama" => true,
-        _ => false,
-    }
-}
-
-/// Подсказка, какой префикс ждём (для сообщения об ошибке).
-pub fn prefix_hint(provider: &str) -> &'static str {
-    match provider.trim().to_lowercase().as_str() {
-        "groq" => "gsk_…",
-        "openrouter" => "sk-or-…",
-        "openai" => "sk-…",
-        "anthropic" => "sk-ant-…",
-        "gemini" => "AIza…",
-        _ => "…",
-    }
+    k.len() >= 20 && k.starts_with("gsk_") && !k.contains(char::is_whitespace)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[test]
-    fn targets() {
-        assert_eq!(target_of("groq").as_deref(), Some("Voxly/groq"));
-        assert_eq!(target_of("OpenRouter").as_deref(), Some("Voxly/openrouter"));
-        assert_eq!(target_of("ollama"), None);
-        assert_eq!(target_of("../x"), None);
-        assert!(looks_valid("groq", "gsk_abcdefghijklmnopqrstuvwxyz"));
-        assert!(looks_valid("openrouter", "sk-or-v1-abcdefghijklmnop"));
-        assert!(!looks_valid("openrouter", "sk-abcdefghijklmnopqrst"));
-        assert!(looks_valid("openai", "sk-proj-abcdefghijklmnop"));
-        assert!(!looks_valid("openai", "sk-or-v1-abcdefghijklmnop"));
-        assert!(looks_valid("anthropic", "sk-ant-api03-abcdefghijklmnop"));
-        assert!(looks_valid("gemini", "AIzaSyabcdefghijklmnopqrstuvwxyz"));
-        assert!(!looks_valid("gemini", "gsk_abcdefghijklmnopqrstuvwxyz"));
-        assert!(!looks_valid("groq", "gsk_short"));
+    fn key_format() {
+        assert!(super::looks_valid(" gsk_abcdefghijklmnopqrstuvwxyz "));
+        for bad in ["", "gsk_short", "sk-or-v1-abcdefghijklmnop", "gsk_abc defghijklmnopqrstuv"] {
+            assert!(!super::looks_valid(bad));
+        }
     }
 }

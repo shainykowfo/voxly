@@ -1,7 +1,7 @@
-//! Глобальные сочетания (сам перехват — win/hook.rs и mac/hook.rs): переназначаемые сочетания, Esc/Enter во время записи
-//! и в окне команды, запись сочетания из настроек, печатные сниппеты по маркер-клавише, клик пипетки.
+//! Глобальные сочетания (сам перехват — win/hook.rs и mac/hook.rs): переназначаемые сочетания, Esc и Enter во время записи,
+//! запись сочетания из настроек, печатные сниппеты по маркер-клавише.
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use crate::keys::*;
@@ -16,14 +16,7 @@ pub use os::{mask_menu, start, wait_modifiers_released};
 pub enum Action {
     Dictate,
     HandsFree,
-    Command,
-    Agent,
     PasteLast,
-    Clipboard,
-    Color,
-    Awake,
-    Processes,
-    Tasks,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,8 +31,6 @@ pub enum HotEvent {
     Captured(String),
     /// Печатный сниппет: стереть n символов и вставить текст.
     Snippet(usize, String),
-    /// Клик пипетки (x, y) или отмена (None).
-    Pick(Option<(i32, i32)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -51,14 +42,12 @@ pub struct Binding {
 
 /// Контроллер выставляет, пока идёт запись (Esc — отмена).
 pub static RECORDING: AtomicBool = AtomicBool::new(false);
-/// Перехват Esc (запись, окно команды, подтверждение, пипетка).
-pub static ESC_GRAB: AtomicBool = AtomicBool::new(false);
-/// Перехват Enter (запись без рук с enter_stops, окно команды с ответом, подтверждение).
+/// Перехват Enter (запись без рук с enter_stops).
 pub static ENTER_GRAB: AtomicBool = AtomicBool::new(false);
 /// Запись сочетания для настроек.
 pub static CAPTURE: AtomicBool = AtomicBool::new(false);
-/// Пипетка ждёт клик.
-pub static PICKING: AtomicBool = AtomicBool::new(false);
+/// Сколько раз человек сам печатал или кликал: по нему видно, что курсор остался там, куда вставили текст.
+pub static ACTIVITY: AtomicU64 = AtomicU64::new(0);
 /// VK маркер-клавиши сниппетов (0 — выключено).
 pub static MARKER: AtomicU16 = AtomicU16::new(0);
 pub static ALLOW_INJECTED: AtomicBool = AtomicBool::new(false);
@@ -79,6 +68,23 @@ struct State {
     word_hwnd: isize,
 }
 static ST: Mutex<Option<State>> = Mutex::new(None);
+
+/// Убрать клавиши, отпускание которых мы пропустили (экран блокировки, окно с правами администратора):
+/// залипшая клавиша не даёт сработать ни одному сочетанию. Проглоченных клавиш система не видит, их не трогаем.
+fn prune(st: &mut State, except: u16, is_down: impl Fn(u16) -> bool) {
+    let State { down, swallow_up, .. } = st;
+    down.retain(|k| *k == except || swallow_up.contains(k) || is_down(*k));
+}
+
+/// Клик перенёс каретку: слово для сниппета и место прошлой вставки больше не годятся.
+fn clicked() {
+    ACTIVITY.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut g) = ST.lock() {
+        if let Some(st) = g.as_mut() {
+            st.word.clear();
+        }
+    }
+}
 
 fn send(e: HotEvent) {
     if let Some(tx) = TX.get() {
@@ -290,6 +296,7 @@ fn handle(vk: u16, scan: u32, down: bool) -> bool {
     let st = guard.get_or_insert_with(|| State { down: HashSet::new(), engaged: None, trig: None, swallow_up: HashSet::new(), captured: vec![], word: String::new(), word_hwnd: 0 });
     let was_down = st.down.contains(&vk);
     if down {
+        prune(st, vk, os::is_down);
         st.down.insert(vk);
     } else {
         st.down.remove(&vk);
@@ -350,10 +357,16 @@ fn handle(vk: u16, scan: u32, down: bool) -> bool {
     let binds = BINDINGS.lock().unwrap().clone();
 
     if is_modifier(vk) {
-        if st.engaged.is_none() && st.trig.is_none() {
-            // модификатор-сочетания: выбираем самое длинное из выполненных
+        if st.trig.is_none() {
+            // модификатор-сочетания: выбираем самое длинное из выполненных.
+            // Уже сработало короткое (RAlt), дожали до длинного (RAlt+RCtrl) — переключаемся на длинное.
             let best = binds.iter().filter(|(_, b)| b.trigger.is_none() && mods_ok(b, &st.down)).max_by_key(|(_, b)| b.mods.len()).cloned();
-            if let Some((a, b)) = best {
+            let longer = match (&st.engaged, &best) {
+                (None, Some(_)) => true,
+                (Some((ca, cb)), Some((na, nb))) => na != ca && nb.mods.len() > cb.mods.len(),
+                _ => false,
+            };
+            if let (true, Some((a, b))) = (longer, best) {
                 st.engaged = Some((a, b));
                 st.word.clear();
                 send(HotEvent::Down(a));
@@ -383,7 +396,7 @@ fn handle(vk: u16, scan: u32, down: bool) -> bool {
             send(HotEvent::OtherKey);
         }
     }
-    if vk == VK_ESCAPE && ESC_GRAB.load(Ordering::Relaxed) {
+    if vk == VK_ESCAPE && RECORDING.load(Ordering::Relaxed) {
         send(HotEvent::Esc);
         st.swallow_up.insert(vk);
         return true;
@@ -393,6 +406,8 @@ fn handle(vk: u16, scan: u32, down: bool) -> bool {
         st.swallow_up.insert(vk);
         return true;
     }
+
+    ACTIVITY.fetch_add(1, Ordering::Relaxed);
 
     // ---- печатные сниппеты: слово перед маркер-клавишей ----
     let marker = MARKER.load(Ordering::Relaxed);
@@ -455,7 +470,7 @@ mod tests {
         let _ = TX.set(tx);
         assert!(safe_combo("RAlt") && safe_combo("LCtrl+LWin") && safe_combo("RAlt+Space") && safe_combo("F8") && safe_combo("Ctrl+Shift+V"));
         assert!(!safe_combo("R") && !safe_combo("K") && !safe_combo("Space") && !safe_combo("Enter") && !safe_combo("1") && !safe_combo(""));
-        set_bindings(vec![(Action::Dictate, "RAlt".into()), (Action::HandsFree, "RAlt+Space".into()), (Action::Command, "LCtrl+LAlt".into()), (Action::Clipboard, "Ctrl+Shift+V".into())]);
+        set_bindings(vec![(Action::Dictate, "RAlt".into()), (Action::HandsFree, "RAlt+Space".into()), (Action::PasteLast, "Ctrl+Shift+V".into())]);
         let ev = || rx.try_iter().collect::<Vec<_>>();
         // RAlt: down/up
         handle(VK_RMENU, 0, true);
@@ -473,12 +488,6 @@ mod tests {
         handle(0x51, 0x10, false);
         handle(VK_RMENU, 0, false);
         assert_eq!(ev(), vec![HotEvent::Down(Action::Dictate), HotEvent::OtherKey, HotEvent::Up(Action::Dictate)]);
-        // LCtrl, затем LAlt → Command
-        handle(VK_LCONTROL, 0, true);
-        handle(VK_LMENU, 0, true);
-        handle(VK_LMENU, 0, false);
-        handle(VK_LCONTROL, 0, false);
-        assert_eq!(ev(), vec![HotEvent::Down(Action::Command), HotEvent::Up(Action::Command)]);
         // Ctrl+Shift+V — проглочено, лишний Alt — нет
         handle(VK_LCONTROL, 0, true);
         handle(VK_LSHIFT, 0, true);
@@ -486,7 +495,27 @@ mod tests {
         assert!(handle(0x56, 0x2F, false));
         handle(VK_LSHIFT, 0, false);
         handle(VK_LCONTROL, 0, false);
-        assert_eq!(ev(), vec![HotEvent::Down(Action::Clipboard), HotEvent::Up(Action::Clipboard)]);
+        assert_eq!(ev(), vec![HotEvent::Down(Action::PasteLast), HotEvent::Up(Action::PasteLast)]);
+        // модификатор-сочетание длиннее уже сработавшего
+        set_bindings(vec![(Action::Dictate, "RAlt".into()), (Action::HandsFree, "RAlt+RCtrl".into())]);
+        handle(VK_RMENU, 0, true);
+        handle(VK_RCONTROL, 0, true);
+        handle(VK_RCONTROL, 0, false);
+        handle(VK_RMENU, 0, false);
+        assert_eq!(ev(), vec![HotEvent::Down(Action::Dictate), HotEvent::Down(Action::HandsFree), HotEvent::Up(Action::HandsFree)]);
+        // отпускание Win пропало (Win+L) — следующее нажатие снова работает
+        os::TEST_UP.store(true, Ordering::Relaxed);
+        handle(VK_LWIN, 0, true);
+        handle(VK_RMENU, 0, true);
+        assert!(!ST.lock().unwrap().as_ref().unwrap().down.contains(&VK_LWIN));
+        handle(VK_RMENU, 0, false);
+        os::TEST_UP.store(false, Ordering::Relaxed);
+        assert_eq!(ev(), vec![HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate)]);
+        // набор текста считается, клавиши Voxly — нет
+        let n = ACTIVITY.load(Ordering::Relaxed);
+        handle(0x51, 0x10, true);
+        handle(0x51, 0x10, false);
+        assert_eq!(ACTIVITY.load(Ordering::Relaxed), n + 1);
         // запись сочетания
         CAPTURE.store(true, Ordering::Relaxed);
         handle(VK_LCONTROL, 0, true);

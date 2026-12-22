@@ -2,40 +2,39 @@
 
 # Voxly
 
-Dictation and a voice agent for Windows and macOS. Hold a key, speak, and the text is typed into the app you are using. Hold another key and Voxly does the task for you: opens an app, finds a file, writes a message.
+Dictation for Windows and macOS. Hold a key, speak, and finished text appears in the app you are using: with commas, without "uh", and laid out as a letter when it is one.
 
 **[Download](https://github.com/shainykowfo/voxly/releases/latest)** · Windows 10/11 · macOS 11 or newer · free, MIT · needs a free [Groq API key](https://console.groq.com/keys)
 
-## Why it exists
+## What it does with your words
 
-Speaking is about three times faster than typing, but raw dictation leaves you with text you have to fix. Voxly gives you one key that works in every program, understands several languages without switching, and inserts finished text.
+| You say | Voxly writes |
+|---|---|
+| "hi john thanks for the call yesterday um i will send you the proposal by friday best regards anna" | Hi John,<br><br>Thanks for the call yesterday. I will send you the proposal by Friday.<br><br>Best regards,<br>Anna |
+| "three things first book the ticket second write to the landlord third cancel the insurance" | Three things:<br>1. Book the ticket.<br>2. Write to the landlord.<br>3. Cancel the insurance. |
+| "let's meet on Monday, no wait, on Tuesday" | Let's meet on Tuesday. |
+| A Russian letter that ends with "Liebe Grüße" | The German sign-off stays German, on its own line |
+
+- **It knows what you are writing.** Greeting and sign-off are recognized in English, German and Russian, in any app, also mixed in one letter.
+- **It keeps your meaning.** The result is compared with what you said. If words went missing or something was added, Voxly uses the plain transcript with light fixes instead.
+- **It fits the app.** Short in chats, full sentences in email, exact terms in code editors. You can edit the styles.
+- **It learns your words.** Fix a name in the history, and Voxly offers to write it that way from now on. Snippets insert whole blocks of text.
+- **It does not lose a recording.** If the internet or the free limit is gone, the audio stays on your computer and you can try again later.
+
+![History: every dictation with the text that was heard](docs/media/history.webp)
+
+![Writing: styles for each kind of app](docs/media/writing.webp)
 
 ## Keys
 
 | Key | Action |
 |---|---|
 | Hold `Right Alt` | Dictate, release to insert |
-| Double-tap `Right Alt` | Hands-free dictation until the next tap |
-| `Left Ctrl` + `Left Alt` | Edit the selected text by voice: "make it shorter", "translate to German" |
-| Hold `Left Ctrl` + `Win` | Give the agent a task |
+| Double-tap `Right Alt` | Hands-free until the next tap or `Enter` |
+| `Right Alt` + `Space` | Hands-free with one press |
 | `Esc` | Cancel |
 
-On a Mac, `Alt` is `Option` and `Win` is `Command`. All keys can be changed in Settings.
-
-## What it does
-
-- **Clean text.** Filler words and false starts are removed, punctuation is fixed, and "Monday, no wait, Tuesday" becomes "Tuesday". If the result drifts from what you said, Voxly inserts the original.
-- **Style per app.** Short in chats, full sentences in email, exact terms in code editors. You can edit the styles.
-- **Dictionary and snippets.** Teach it names and terms, or say "my signature" to insert a block of text.
-- **Agent.** It reads the window you are in through the accessibility interface of the system, acts, and checks the result. It asks before it sends, deletes or closes anything.
-- **Your choice of model for the agent.** Groq, OpenAI, Anthropic, Gemini, OpenRouter, a local Ollama server, or your ChatGPT plan through the Codex CLI. MCP servers can add more tools.
-- **Extensions.** Clipboard history, color picker, keep awake and a process list. All are off until you turn them on.
-
-![Agent page with recent tasks and reminders](docs/media/agent.webp)
-
-![Formatting styles for each kind of app](docs/media/formatting.webp)
-
-![Searchable dictation history](docs/media/history.webp)
+On a Mac, `Alt` is `Option`. All keys can be changed in Settings.
 
 ## Install
 
@@ -43,25 +42,27 @@ On a Mac, `Alt` is `Option` and `Win` is `Command`. All keys can be changed in S
 
 **macOS.** Open `…-macos-universal.dmg` and drag the app to Applications. The app is not notarized by Apple, so the first start is blocked. Open **System Settings → Privacy & Security** and choose **Open Anyway**. Then allow the microphone and turn on Voxly under **Accessibility**: without it, macOS lets no app notice a global shortcut or paste text.
 
-Then create a free key at [console.groq.com/keys](https://console.groq.com/keys) and paste it on the first screen.
+Then create a free key at [console.groq.com/keys](https://console.groq.com/keys) and paste it on the first screen. Groq's free plan allows about 100 requests a day for each model. Voxly uses two models for speech and three for text, switches between them, and shows what is left in **Settings → Groq**.
 
 Voxly watches the keyboard to detect its hotkey, and it types text into other programs. Some antivirus products flag unsigned programs that do this. If that worries you, read the code and build it yourself.
 
-The macOS version is new. Every release is built and started on a Mac in GitHub Actions, but it has had little everyday use. If something does not work, please [open an issue](https://github.com/shainykowfo/voxly/issues).
+The macOS version is newer than the Windows one. Every release is built and started on a Mac in GitHub Actions, but it has had little everyday use. If something does not work, please [open an issue](https://github.com/shainykowfo/voxly/issues).
 
 ### Updates
 
-Voxly asks GitHub for a new version when it starts and every four hours. It downloads the update, checks its signature, and installs it when you quit, when the computer has been idle for ten minutes, or right away if you press **Restart to update** in Settings.
+Voxly asks GitHub for a new version when it starts and every four hours. It downloads the update, checks its signature, and installs it when you quit, when the computer has been idle for ten minutes, or right away if you press **Restart now** in Settings.
+
+The voice agent, "Edit with voice" and the extensions from 0.3 are gone since 0.5. If you need them, [0.3.6](https://github.com/shainykowfo/voxly/releases/tag/v0.3.6) stays available.
 
 ## Privacy
 
-- Your recording goes to Groq for transcription. The cleanup step also sends the text and the name of the focused program.
-- The agent sends the task and the text it reads in the active window to the model provider you chose. Screenshots are off by default.
-- API keys are stored in Windows Credential Manager or the macOS Keychain.
-- History stays on your computer. You can switch it off or set how long it is kept. Audio is not kept unless you turn that on.
+- Your recording goes to Groq to be turned into text. If "Fix punctuation and wording" is on, the text and your word list go to Groq too.
+- The key is stored in Windows Credential Manager or the macOS Keychain.
+- History stays on your computer. You can switch it off or set how long it is kept. Recordings are kept only if you turn that on, or when a dictation failed and you may want to retry it.
 - There is no account, no Voxly server and no telemetry. The update check only asks GitHub for the latest version.
+- **Settings → Data and privacy → Delete everything** removes all of it, including the key.
 
-Do not dictate other people's personal data unless you are allowed to share it with these providers.
+Do not dictate other people's personal data unless you are allowed to share it with Groq.
 
 ## Build from source
 
@@ -78,7 +79,7 @@ npm run build   # installer in src-tauri/target/release/bundle/
 
 ## How it is built
 
-Tauri 2 and Rust for audio, hotkeys and the agent loop. Reading other windows goes through UI Automation on Windows and the Accessibility API on macOS. The windows are static HTML, CSS and JavaScript without a framework.
+Tauri 2 and Rust for audio, hotkeys, the text pipeline and pasting. The windows are static HTML, CSS and JavaScript without a framework. The letter layout and the check of the model's answer are plain rules with tests in [`compose.rs`](src-tauri/src/compose.rs).
 
 ## License
 
