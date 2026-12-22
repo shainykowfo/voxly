@@ -1,105 +1,77 @@
-![Voxly](docs/cover.png)
+![Voxly](docs/media/cover.webp)
 
 # Voxly
 
-**You need a free [Groq API key](https://console.groq.com/keys). Voxly does not transcribe without it.**
+Dictation and a voice agent for Windows. Hold a key, speak, and the text is typed into the app you are using. Hold another key and Voxly does the task for you: opens an app, finds a file, writes a message.
 
-Push-to-talk dictation for Windows. Press a key, speak, and the text is typed into whatever app has focus. Voxly lives in the system tray and has no main window.
+**[Download the installer](https://github.com/shainykowfo/voxly/releases/latest)** · Windows 10/11, 64-bit · free, MIT · needs a free [Groq API key](https://console.groq.com/keys)
 
-Speech is transcribed by Whisper through the [Groq API](https://console.groq.com), with an optional LLM pass that cleans up punctuation and filler words.
+## Why it exists
 
-Dictation works in any language Whisper supports.
+Speaking is about three times faster than typing, but raw dictation leaves you with text you have to fix. Voxly gives you one key that works in every program, understands several languages without switching, and inserts finished text.
 
-## Screenshots
+## Keys
 
-| Hold to talk | Hands-free | Tray menu |
-| :---: | :---: | :---: |
-| ![Recording overlay](docs/screenshots/recording.png) | ![Hands-free overlay](docs/screenshots/hands-free.png) | ![Tray menu](docs/screenshots/tray-menu.png) |
+| Key | Action |
+|---|---|
+| Hold `Right Alt` | Dictate, release to insert |
+| Double-tap `Right Alt` | Hands-free dictation until the next tap |
+| `Left Ctrl` + `Left Alt` | Edit the selected text by voice: "make it shorter", "translate to German" |
+| Hold `Left Ctrl` + `Win` | Give the agent a task |
+| `Esc` | Cancel |
 
-## Features
+All keys can be changed in Settings.
 
-- **Right Alt**: tap to start and tap again to insert, or hold and release (walkie-talkie style)
-- `Esc` or `Enter` finishes the recording: the text is inserted and stays in the clipboard
-- A small overlay at the bottom of the screen that never steals focus
-- Optional AI cleanup, with a fallback to the raw transcript if the result drifts from what you said. Self-corrections ("Monday, no wait, Tuesday") are applied. Clean text with normal punctuation skips the second request, so long dictation inserts faster
-- Tone follows the app you are typing into
-- The text always stays in the clipboard. If the focus moved to another program, or an admin window is in front, Voxly does not paste and says so
-- Tray menu: copy or retry the last result, language, AI cleanup, hotkey, microphone, sounds and start with Windows. Changes apply at once, no restart
-- The last recording is kept in `last.wav` until the next one
+## What it does
 
-## Requirements
+- **Clean text.** Filler words and false starts are removed, punctuation is fixed, and "Monday, no wait, Tuesday" becomes "Tuesday". If the result drifts from what you said, Voxly inserts the original.
+- **Style per app.** Short in chats, full sentences in email, exact terms in code editors. You can edit the styles.
+- **Dictionary and snippets.** Teach it names and terms, or say "my signature" to insert a block of text.
+- **Agent.** It reads the window you are in through Windows UI Automation, acts, and checks the result. It asks before it sends, deletes or closes anything.
+- **Your choice of model for the agent.** Groq, OpenAI, Anthropic, Gemini, OpenRouter, a local Ollama server, or your ChatGPT plan through the Codex CLI. MCP servers can add more tools.
+- **Extensions.** Clipboard history, color picker, keep awake and a process list. All are off until you turn them on.
 
-To use:
+![Agent page with recent tasks and reminders](docs/media/agent.webp)
 
-- Windows 10 or 11 with WebView2
-- A microphone and an internet connection
-- A free Groq API key
+![Formatting styles for each kind of app](docs/media/formatting.webp)
 
-To build:
+![Searchable dictation history](docs/media/history.webp)
 
-- Node.js 20 or newer
-- Rust (stable, MSVC toolchain)
-- Microsoft C++ Build Tools
+## Install
 
-## Run from source
+1. Download the setup file from [Releases](https://github.com/shainykowfo/voxly/releases/latest) and run it.
+2. The installer is not code-signed, so SmartScreen may warn you. Choose **More info → Run anyway**.
+3. Create a free key at [console.groq.com/keys](https://console.groq.com/keys) and paste it on the first screen.
+
+Voxly uses a low-level keyboard hook to detect its hotkey, and it types text into other programs. Some antivirus products flag unsigned programs that do this. If that worries you, read the code and build it yourself.
+
+## Privacy
+
+- Your recording goes to Groq for transcription. The cleanup step also sends the text and the name of the focused program.
+- The agent sends the task and the text it reads in the active window to the model provider you chose. Screenshots are off by default.
+- API keys are stored in Windows Credential Manager.
+- History stays on your PC. You can switch it off or set how long it is kept. Audio is not kept unless you turn that on.
+- There is no account, no Voxly server and no telemetry.
+
+Do not dictate other people's personal data unless you are allowed to share it with these providers.
+
+## Build from source
+
+You need Node.js 20 or newer, Rust (stable, MSVC) and the Microsoft C++ Build Tools.
 
 ```powershell
 git clone https://github.com/shainykowfo/voxly.git
 cd voxly
 npm install
 npm run dev
-```
-
-Build an installer (output in `src-tauri/target/release/bundle/nsis/`):
-
-```powershell
-npm run build
-```
-
-Run the tests:
-
-```powershell
 npm test
+npm run build   # installer in src-tauri/target/release/bundle/nsis/
 ```
 
-## Setup
+## How it is built
 
-1. Create a free key at <https://console.groq.com/keys>.
-2. Copy it, then click the tray icon and choose **Paste Groq key from clipboard**. Alternatively, set the `GROQ_API_KEY` environment variable.
-3. Focus any text field and tap Right Alt.
-
-Voxly enables "start with Windows" on first launch. You can turn it off in the tray menu.
-
-## Settings
-
-`%APPDATA%\io.github.shainykowfo.voxly\settings.json`
-
-Language, AI cleanup and the hotkey are also in the tray menu and take effect immediately. The microphone, sounds and start with Windows are in the tray too; the other fields are read on start.
-
-One recording can be up to 10 minutes.
-
-| Field | Meaning |
-| --- | --- |
-| `hotkey` | `right_alt` (default), `right_ctrl` or `ctrl_win` |
-| `language` | `auto` (default) or a code such as `en`, `de`, `ru` |
-| `vocabulary` | Extra names and terms to help recognition |
-| `ai_cleanup` | Turn the LLM cleanup pass on or off |
-| `stt_model` | Speech-to-text model |
-| `llm_model` | Cleanup model |
-
-## Privacy and security
-
-- Recorded audio and the transcript are sent to Groq. The cleanup request also includes the name of the focused program.
-- The API key is stored in Windows Credential Manager (`io.github.shainykowfo.voxly/groq`). A key left in `settings.json` by an older version, including the `com.vlad.voxly` folder used before the rename, is moved there on start. Other programs running under your Windows account can still read it.
-- The last 30 results are kept locally in `history.json`.
-- The last recording is kept in `last.wav` in the same folder so you can retry it. It is replaced by the next recording.
-- `voxly.log` does not contain dictated text.
-- Voxly uses a low-level keyboard hook to detect the hotkey. Antivirus software may flag unsigned builds.
-
-## Stack
-
-Tauri 2, Rust, and a static HTML overlay.
+Tauri 2 and Rust for audio, hotkeys, UI Automation and the agent loop. The windows are static HTML, CSS and JavaScript without a framework.
 
 ## License
 
-[MIT](LICENSE). The bundled Geist font is licensed under the [SIL Open Font License](src/fonts/OFL.txt).
+[MIT](LICENSE). Third-party components are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

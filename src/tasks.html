@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voxly — Tasks</title>
+<link rel="stylesheet" href="fonts.css">
+<style>
+  :root { --bg: #0e0f10; --card: #17171a; --line: rgba(255,255,255,.09); --hover: rgba(255,255,255,.05); --ink: #f4f4f2; --sub: #a9aaad; --faint: rgba(255,255,255,.36);
+    --accent: #7cf0a6; --on-accent: #0b1f14; --danger: #ff5f57; --ease: cubic-bezier(.4,0,.2,1); --spring: cubic-bezier(.25,1,.5,1); }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { padding: 8px; box-sizing: border-box; font: 400 13px/1.45 Geist, "Segoe UI Variable Text", "Segoe UI", sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+  .panel { height: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 20px 50px rgba(0,0,0,.5); display: flex; flex-direction: column; overflow: hidden;
+    animation: slide .25s var(--spring); }
+  @keyframes slide { from { opacity: 0; transform: translateX(16px); } }
+  header { display: flex; align-items: center; gap: 6px; padding: 12px 10px 8px 12px; }
+  header .search { flex: 1; margin: 0; }
+  .ib { width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent; color: var(--sub); display: grid; place-items: center; cursor: pointer; }
+  .ib:hover { background: var(--hover); color: var(--ink); }
+  .scroll { flex: 1; overflow: auto; padding: 0 10px 12px; }
+  .scroll::-webkit-scrollbar { width: 8px; } .scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border-radius: 4px; }
+  .cur { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .prompt { font-weight: 500; font-size: 14px; line-height: 1.4; }
+  .meta { color: var(--faint); font-size: 11.5px; margin-top: 8px; display: flex; gap: 6px; align-items: center; }
+  .meta .app { width: 16px; height: 16px; border-radius: 4px; } .meta .app img { width: 16px; height: 16px; }
+  .steps { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .steps li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; align-items: start; }
+  .steps .l { color: var(--ink); } .steps .d { color: var(--faint); font-size: 12px; word-break: break-word; }
+  .st { width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; margin-top: 1px; }
+  .st.run { border: 2px solid rgba(255,255,255,.18); border-top-color: var(--accent); animation: spin .8s linear infinite; box-sizing: border-box; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .st.ask { border: 2px solid var(--accent); box-sizing: border-box; animation: ask 1.2s var(--ease) infinite; }
+  @keyframes ask { 50% { box-shadow: 0 0 0 4px rgba(124,240,166,.18); } }
+  .st.ok { background: var(--accent); color: var(--on-accent); } .st.err { background: var(--danger); color: #fff; } .st.skip { background: rgba(255,255,255,.14); color: var(--sub); }
+  .answer { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); white-space: pre-wrap; user-select: text; }
+  .answer.err { color: var(--danger); }
+  .sources { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+  .sources a { color: var(--sub); font-size: 12px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .sources a:hover { color: var(--ink); }
+  .actions { display: flex; gap: 8px; margin-top: 12px; }
+  .btn { height: 34px; padding: 0 14px; border-radius: 999px; border: 0; font: 500 13px/1 Geist, sans-serif; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: background .15s var(--ease), opacity .15s var(--ease), transform .15s var(--ease); }
+  .ghost { background: rgba(255,255,255,.06); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+  .ghost:hover { background: rgba(255,255,255,.1); }
+  .primary { background: var(--accent); color: var(--on-accent); } .primary:hover { opacity: .9; }
+  .danger { color: var(--danger); }
+  kbd { font: 500 10.5px "Geist Mono", monospace; padding: 2px 5px; border-radius: 5px; background: rgba(0,0,0,.14); }
+  .ghost kbd { background: rgba(255,255,255,.08); color: var(--sub); }
+  .confirm-lbl { margin: 14px 2px 6px; font-size: 11.5px; font-weight: 500; color: var(--sub); }
+  .confirm { border-radius: 14px; background: #1d1d21; box-shadow: 0 10px 30px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.1); overflow: hidden; animation: pop .22s var(--spring); }
+  @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+  .confirm .h { display: flex; align-items: center; gap: 9px; padding: 12px 14px; font-size: 13.5px; font-weight: 600; border-bottom: 1px solid rgba(255,255,255,.07); }
+  .confirm .kv { display: grid; grid-template-columns: 74px 1fr; gap: 8px 12px; padding: 12px 14px 14px; font-size: 12.5px; }
+  .confirm .kv span:nth-child(odd) { color: var(--faint); } .confirm .kv span:nth-child(even) { color: var(--ink); word-break: break-word; }
+  .confirm .b { padding: 12px 14px 14px; color: var(--sub); font-size: 12.5px; word-break: break-word; white-space: pre-line; }
+  .confirm .f { display: flex; justify-content: flex-end; gap: 8px; padding: 11px 13px; border-top: 1px solid rgba(255,255,255,.07); }
+  .confirm .f .btn:hover { background: rgba(255,255,255,.1); }
+  .confirm .f .btn.primary:hover { background: var(--accent); opacity: .9; }
+  .confirm .f .btn:active { transform: scale(.97); }
+  .search { position: relative; }
+  .search input { width: 100%; height: 34px; box-sizing: border-box; border-radius: 999px; border: 1px solid transparent; background: rgba(255,255,255,.06); color: var(--ink); padding: 0 12px 0 32px; font: inherit; outline: none; }
+  .search input:focus { border-color: rgba(255,255,255,.16); }
+  .search svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--faint); }
+  .sec { font-size: 11.5px; color: var(--faint); font-weight: 500; margin: 12px 4px 6px; }
+  .row { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; border-radius: 10px; cursor: pointer; }
+  .row:hover { background: var(--hover); }
+  .row:active { background: rgba(255,255,255,.08); }
+  .row .t { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; font-size: 12.5px; }
+  .row .w { color: var(--faint); font-size: 11.5px; flex: none; font-variant-numeric: tabular-nums; }
+  .app { width: 20px; height: 20px; border-radius: 5px; flex: none; display: grid; place-items: center; background: rgba(255,255,255,.07); color: var(--sub); overflow: hidden; }
+  .app img { width: 20px; height: 20px; }
+  .spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(255,255,255,.16); border-top-color: var(--accent); animation: spin .8s linear infinite; box-sizing: border-box; flex: none; }
+  .row .bad { color: var(--danger); font-size: 11.5px; flex: none; }
+  .row.sel { background: rgba(255,255,255,.07); }
+  .empty { color: var(--faint); padding: 18px 8px; text-align: center; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="panel" role="complementary" aria-label="Voxly tasks">
+  <header><div class="search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input id="q" placeholder="Search" aria-label="Search tasks"></div>
+    <button class="ib" id="hide" title="Hide (tasks keep running)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
+  <div class="scroll">
+    <div id="cur"></div>
+    <div id="list"></div>
+    <div id="rem"></div>
+  </div>
+</div>
+<script>
+  const T = window.__TAURI__;
+  const call = (cmd, args = {}) => T.core.invoke("call", { cmd, args });
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const ICON = { ok: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+    err: '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    skip: '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M5 12h14"/></svg>', run: "", ask: "" };
+  let current = null, confirm = null, tasks = [], reminders = [];
+  const icons = {};
+  const BOT = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M15 13v2M9 13v2"/></svg>';
+  const appIcon = (t) => { const p = t.app_path; if (p && icons[p] === undefined) { icons[p] = null; call("icon", { path: p }).then((v) => { icons[p] = v || ""; if (v) { drawList(); drawCur(); } }).catch(() => {}); } return icons[p] ? `<span class="app"><img src="${icons[p]}" alt=""></span>` : `<span class="app">${BOT}</span>`; };
+  const dayLabel = (ts) => { const d = new Date(ts), t = new Date(); t.setHours(0, 0, 0, 0); const diff = Math.round((t - new Date(ts).setHours(0, 0, 0, 0)) / 864e5); return diff <= 0 ? "Today" : diff === 1 ? "Yesterday" : d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" }); };
+  const verb = (title) => { const w = (title || "").split(/\s+/)[0].replace(/[^A-Za-z]/g, ""); return w && w.length < 12 ? w : "Confirm"; };
+  function confirmHtml(c) {
+    const lines = String(c.detail || "").split("\n").filter(Boolean);
+    const kv = lines.length && lines.every((l) => /^[A-Za-z_ ]{1,24}: /.test(l));
+    return `<div class="confirm-lbl">Before it runs</div><div class="confirm" role="alertdialog" aria-labelledby="ch"><div class="h" id="ch">${appIcon(current || {})}${esc(c.title)}</div>
+      ${kv ? `<div class="kv">${lines.map((l) => { const i = l.indexOf(": "); return `<span>${esc(l.slice(0, i).replace(/_/g, " ").replace(/^./, (m) => m.toUpperCase()))}</span><span>${esc(l.slice(i + 2))}</span>`; }).join("")}</div>` : `<div class="b">${esc(c.detail)}</div>`}
+      <div class="f"><button class="btn ghost" id="no">Cancel <kbd>Esc</kbd></button><button class="btn primary" id="yes">${esc(verb(c.title))} <kbd>↵</kbd></button></div></div>`;
+  }
+  const ago = (ts) => { const m = Math.round((Date.now() - ts) / 60000); return m < 1 ? "now" : m < 60 ? m + " min" : m < 1440 ? Math.round(m / 60) + " h" : new Date(ts).toLocaleDateString("en-GB", { day: "numeric", month: "short" }); };
+
+  function drawCur() {
+    const t = current;
+    if (!t) { $("cur").innerHTML = ""; return; }
+    const running = t.status === "running" || !t.status;
+    $("cur").innerHTML = `<div class="cur">
+      <div class="prompt">${esc(t.prompt)}</div>
+      <div class="meta">${appIcon(t)}<span>${esc((t.app || "").replace(/\.exe$/i, ""))}</span>${t.ms ? `<span>·</span><span>${(t.ms / 1000).toFixed(1)} s</span>` : ""}${t.status === "stopped" ? "<span>· stopped</span>" : ""}</div>
+      ${t.steps.length ? `<ul class="steps">${t.steps.map((s) => `<li><span class="st ${s.status}">${ICON[s.status] || ""}</span><div><div class="l">${esc(s.label)}</div>${s.detail ? `<div class="d">${esc(s.detail)}</div>` : ""}</div></li>`).join("")}</ul>` : ""}
+      ${running && !t.steps.length ? `<ul class="steps"><li><span class="st run"></span><div class="l" style="color:var(--sub)">Thinking…</div></li></ul>` : ""}
+      ${confirm ? confirmHtml(confirm) : ""}
+      ${t.answer ? `<div class="answer ${t.status === "error" ? "err" : ""}">${esc(t.answer)}</div>` : ""}
+      ${t.sources && t.sources.length ? `<div class="sources">${t.sources.slice(0, 5).map(([title, url]) => `<a data-u="${esc(url)}" title="${esc(url)}">↗ ${esc(title || url)}</a>`).join("")}</div>` : ""}
+      ${running ? `<div class="actions"><button class="btn ghost danger" id="stop">Stop</button></div>` : ""}
+    </div>`;
+    if ($("stop")) $("stop").onclick = () => call("agent_stop");
+    if ($("yes")) { $("yes").onclick = () => { confirm = null; call("agent_confirm", { ok: true }); drawCur(); }; $("no").onclick = () => { confirm = null; call("agent_confirm", { ok: false }); drawCur(); }; }
+    document.querySelectorAll("[data-u]").forEach((a) => (a.onclick = () => call("open_url", { url: a.dataset.u })));
+  }
+  function drawList() {
+    const q = $("q").value.toLowerCase();
+    const l = tasks.filter((t) => !current || t.id !== current.id).filter((t) => !q || t.prompt.toLowerCase().includes(q) || (t.answer || "").toLowerCase().includes(q));
+    let html = "", last = "";
+    l.slice(0, 80).forEach((t) => {
+      const running = t.status === "running";
+      const d = running ? "Running" : dayLabel(t.ts);
+      if (d !== last) { html += `<div class="sec">${d}</div>`; last = d; }
+      html += `<div class="row" data-id="${t.id}">${appIcon(t)}<span class="t">${esc(t.prompt)}</span>${running ? '<span class="spin"></span>' : t.status === "error" ? '<span class="bad">failed</span>' : `<span class="w">${new Date(t.ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span>`}</div>`;
+    });
+    $("list").innerHTML = html || `<div class="empty">${q ? "No matches" : "Hold your agent key and ask Voxly to do something."}</div>`;
+    document.querySelectorAll(".row[data-id]").forEach((r) => (r.onclick = () => { current = tasks.find((t) => t.id === Number(r.dataset.id)); confirm = null; drawCur(); drawList(); }));
+    $("rem").innerHTML = reminders.length ? `<div class="sec">Reminders</div>` + reminders.map((r) => `<div class="row"><span class="dot"></span><span class="t">${esc(r.text)}</span><span class="w">${new Date(r.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") : "";
+  }
+  async function load() { const r = await call("tasks", {}); tasks = r.tasks; reminders = r.reminders; if (!current && tasks[0]) current = tasks[0]; drawCur(); drawList(); }
+  T.event.listen("agent-task", (e) => { current = e.payload; drawCur(); drawList(); });
+  T.event.listen("agent-confirm", (e) => { confirm = e.payload; drawCur(); });
+  T.event.listen("tasks-changed", load);
+  T.event.listen("reminders-changed", load);
+  $("q").oninput = drawList;
+  $("hide").onclick = () => call("tasks_hide");
+  load();
+  setInterval(drawList, 60000);
+</script>
+</body>
+</html>

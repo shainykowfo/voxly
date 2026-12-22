@@ -1,9 +1,3 @@
 node_modules/
 src-tauri/target/
 src-tauri/gen/
-
-# local user data and recordings
-settings.json
-history.json
-*.log
-*.wav

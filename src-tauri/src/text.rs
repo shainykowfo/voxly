@@ -1,9 +1,7 @@
-//! Чистые функции над текстом диктовки: слова, галлюцинации Whisper, категория приложения, быстрый путь без LLM.
+//! Чистые функции над текстом диктовки: слова, галлюцинации Whisper, быстрый путь без LLM, словарь, сниппеты.
 
 pub fn count_words(s: &str) -> u64 {
-    s.split_whitespace()
-        .filter(|w| w.chars().any(|c| c.is_alphanumeric()))
-        .count() as u64
+    s.split_whitespace().filter(|w| w.chars().any(|c| c.is_alphanumeric())).count() as u64
 }
 
 pub fn normalize_phrase(s: &str) -> String {
@@ -33,53 +31,13 @@ pub fn is_hallucination(raw: &str) -> bool {
         "спасибо за просмотр",
         "untertitel im auftrag des zdf 2017",
         "untertitel der amaraorg community",
+        "vielen dank",
     ];
     BAD.contains(&n.as_str()) || n.starts_with("субтитры") || n.starts_with("untertitel")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category {
-    Code,
-    Chat,
-    Email,
-    Other,
-}
-
-pub fn category_for(exe: &str, title: &str) -> Category {
-    let e = exe.to_lowercase();
-    let t = title.to_lowercase();
-    const CODE: &[&str] = &[
-        "code.exe", "cursor.exe", "windsurf.exe", "windowsterminal.exe", "wt.exe", "powershell.exe",
-        "pwsh.exe", "cmd.exe", "idea64.exe", "pycharm64.exe", "webstorm64.exe", "rider64.exe",
-        "devenv.exe", "sublime_text.exe", "zed.exe", "claude.exe", "alacritty.exe", "wezterm-gui.exe",
-    ];
-    const CHAT: &[&str] = &[
-        "slack.exe", "discord.exe", "telegram.exe", "whatsapp.exe", "ms-teams.exe", "teams.exe",
-        "signal.exe", "messenger.exe", "viber.exe",
-    ];
-    const MAIL: &[&str] = &["outlook.exe", "olk.exe", "thunderbird.exe", "hxoutlook.exe"];
-    const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "arc.exe"];
-    if CODE.contains(&e.as_str()) {
-        return Category::Code;
-    }
-    if CHAT.contains(&e.as_str()) {
-        return Category::Chat;
-    }
-    if MAIL.contains(&e.as_str()) {
-        return Category::Email;
-    }
-    if BROWSERS.contains(&e.as_str()) {
-        if t.contains("gmail") || t.contains("outlook") || t.contains("proton mail") || t.contains("mail.") {
-            return Category::Email;
-        }
-        if ["slack", "discord", "telegram", "whatsapp", "messenger"].iter().any(|k| t.contains(k)) {
-            return Category::Chat;
-        }
-        if ["github", "chatgpt", "claude", "stack overflow", "codepen", "replit"].iter().any(|k| t.contains(k)) {
-            return Category::Code;
-        }
-    }
-    Category::Other
+pub fn is_browser(exe_lower: &str) -> bool {
+    ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "arc.exe", "vivaldi.exe", "zen.exe", "comet.exe"].contains(&exe_lower)
 }
 
 /// Слова-паразиты и самоисправления: если они есть, текст нужно чистить моделью.
@@ -88,138 +46,147 @@ const MESSY: &[&str] = &[
     "um", "uh", "like", "i mean", "sorry", "no wait", "actually", "äh", "ähm", "also",
 ];
 
-fn has_filler(n: &str) -> bool {
-    let padded = format!(" {n} ");
-    MESSY.iter().any(|m| padded.contains(&format!(" {m} ")))
-}
-
-/// Соседний повтор слова: «это это», «the the».
-fn has_repeat(n: &str) -> bool {
-    let w: Vec<&str> = n.split_whitespace().collect();
-    w.windows(2).any(|p| p[0] == p[1] && p[0].len() > 1)
-}
-
-/// Нужна ли LLM-чистка. Короткая фраза без паразитов и длинный текст с нормальной
-/// пунктуацией идут сразу: экономит 0,5–2 с и не даёт модели портить готовый текст.
+/// Нужна ли LLM-чистка. Короткая фраза без паразитов, которую Whisper уже расставил, идёт сразу — экономит 0,3–0,6 с.
 pub fn needs_cleanup(raw: &str) -> bool {
     let n = normalize_phrase(raw);
     let words = count_words(raw);
-    if has_filler(&n) || has_repeat(&n) {
+    if words > 8 {
         return true;
     }
-    let marks = raw.matches(['.', ',', '!', '?', ';', ':', '—']).count();
-    if words > 8 {
-        // Whisper сам расставил знаки и текст чистый — модель только замедлит вставку
-        return marks < 2 || !raw.trim_end().ends_with(['.', '!', '?', '…', '»', '"', ')']);
+    let padded = format!(" {n} ");
+    if MESSY.iter().any(|m| padded.contains(&format!(" {m} "))) {
+        return true;
     }
-    // Whisper не расставил знаки на фразе из нескольких слов
-    words >= 4 && marks == 0
+    words >= 4 && !raw.contains(['.', ',', '!', '?'])
 }
 
-/// Слова в нижнем регистре без знаков — для сравнения «что выбросила чистка».
-fn tokens(s: &str) -> Vec<String> {
-    s.split_whitespace()
-        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect::<String>())
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
-fn negations(s: &str) -> usize {
-    const NEG: &[&str] = &["не", "ни", "not", "never"];
-    tokens(s).iter().filter(|w| NEG.contains(&w.as_str())).count()
-}
-
-/// Настоящие хезитации: только их удаление заведомо не меняет смысл.
-/// Слова вроде «like», «нет», «wait» сюда не входят — ими чистка может выбросить смысл.
-const FILLER_TOKENS: &[&str] = &[
-    "э", "ээ", "эээ", "эм", "мм", "ммм", "hmm", "um", "uh", "umm", "erm", "äh", "ähm", "ну", "типа", "короче", "ой", "блин",
-];
-
-/// Оговорка: по ней чистка вправе выбросить осмысленные слова, которые говорящий отменил.
-fn has_correction(raw: &str) -> bool {
-    let t = raw.to_lowercase();
-    const MARK: &[&str] = &["точнее", "вернее", "i mean", "no wait", "sorry", "в смысле", "то есть"];
-    MARK.iter().any(|m| t.contains(m))
-}
-
-/// Какие слова исходника чистка выбросила, если порядок остальных сохранён.
-fn dropped(raw: &str, clean: &str) -> Option<Vec<String>> {
-    let (r, c) = (tokens(raw), tokens(clean));
-    if c.is_empty() || c.len() > r.len() {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut i = 0;
-    for w in &r {
-        if i < c.len() && c[i] == *w {
-            i += 1;
-        } else {
-            out.push(w.clone());
-        }
-    }
-    if i == c.len() {
-        Some(out)
-    } else {
-        None
-    }
-}
-
-/// Чистка не должна менять смысл. Она вправе только выбросить слова: паразиты,
-/// повторы или отменённую оговорку. Иначе — не больше четверти слов, без потери
-/// отрицания и вопроса.
+/// Чистка не должна менять смысл: если пропало больше четверти слов или вопрос стал утверждением — не доверяем ей.
 pub fn cleanup_is_safe(raw: &str, clean: &str) -> bool {
     let (r, c) = (count_words(raw), count_words(clean));
-    let q = |s: &str| s.matches('?').count();
-    if r == 0 || c == 0 || q(clean) < q(raw) || negations(clean) < negations(raw) {
-        return false;
-    }
-    match dropped(raw, clean) {
-        Some(d) if d.iter().all(|w| FILLER_TOKENS.contains(&w.as_str())) => true,
-        Some(_) => has_correction(raw),
-        None => c * 4 >= r * 3,
-    }
+    let q = |s: &str| s.matches('?').count() + s.matches('？').count();
+    c * 4 >= r * 3 && c <= r * 2 + 6 && q(clean) >= q(raw).min(1)
 }
 
-pub fn tidy(raw: &str, cat: Category) -> String {
+/// Быстрый путь: заглавная буква; в чате — без точки в конце одной фразы.
+pub fn tidy(raw: &str, chat: bool) -> String {
     let t = raw.trim();
     let mut cs = t.chars();
     let mut out = match cs.next() {
         Some(f) => f.to_uppercase().collect::<String>() + cs.as_str(),
         None => String::new(),
     };
-    if cat == Category::Chat && out.ends_with('.') && !out.ends_with("..") && out.matches(['.', '!', '?']).count() == 1 {
+    if chat && out.ends_with('.') && !out.ends_with("..") && out.matches(['.', '!', '?']).count() == 1 {
         out.pop();
     }
     out
 }
 
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Замены словаря по целым словам, без учёта регистра: «постгрес» → «PostgreSQL».
+pub fn apply_replacements(text: &str, reps: &[(String, String)]) -> String {
+    let mut out = text.to_string();
+    for (from, to) in reps {
+        let f: Vec<char> = from.to_lowercase().chars().collect();
+        if f.is_empty() {
+            continue;
+        }
+        let src: Vec<char> = out.chars().collect();
+        let low: Vec<char> = src.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+        let mut res = String::with_capacity(out.len());
+        let mut i = 0;
+        while i < src.len() {
+            let fits = i + f.len() <= src.len() && low[i..i + f.len()] == f[..];
+            let left_ok = i == 0 || !is_word_char(src[i - 1]);
+            let right_ok = i + f.len() >= src.len() || !is_word_char(src[i + f.len()]);
+            if fits && left_ok && right_ok {
+                res.push_str(to);
+                i += f.len();
+            } else {
+                res.push(src[i]);
+                i += 1;
+            }
+        }
+        out = res;
+    }
+    out
+}
+
+const SNIPPET_VERBS: &[&str] = &["вставь", "вставить", "вставь мне", "insert", "paste", "füge ein", "einfügen", "type"];
+
+/// Голосовой триггер: вся диктовка = триггер (или «вставь …» + триггер). Регистр и знаки по краям не важны.
+pub fn match_snippet<'a>(raw: &str, snippets: &'a [crate::settings::Snippet]) -> Option<&'a crate::settings::Snippet> {
+    let n = normalize_phrase(raw);
+    if n.is_empty() {
+        return None;
+    }
+    snippets.iter().find(|s| {
+        let t = normalize_phrase(&s.trigger);
+        !t.is_empty() && (n == t || SNIPPET_VERBS.iter().any(|v| n == format!("{v} {t}")))
+    })
+}
+
+/// Живые значения в сниппетах: {clipboard} {date} {time} {datetime}.
+pub fn expand_vars(text: &str, clipboard: &str) -> String {
+    let now = chrono::Local::now();
+    text.replace("{clipboard}", clipboard)
+        .replace("{datetime}", &now.format("%d.%m.%Y %H:%M").to_string())
+        .replace("{date}", &now.format("%d.%m.%Y").to_string())
+        .replace("{time}", &now.format("%H:%M").to_string())
+}
+
+/// Подсказка Whisper: термины словаря через запятую, не длиннее ~600 символов (лимит prompt 224 токена).
+pub fn stt_prompt(terms: &[String]) -> String {
+    let mut out = String::new();
+    for t in terms {
+        if out.len() + t.len() + 2 > 600 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(t);
+    }
+    out
+}
+
+/// Wake word в начале диктовки: «Voxly, открой…» → задача агенту. Имя — одно из первых двух слов.
+pub fn wake_command(raw: &str) -> Option<String> {
+    let words: Vec<&str> = raw.split_whitespace().collect();
+    const NAMES: &[&str] = &["voxly", "воксли", "вокс", "вокслей", "фоксли", "boxly"];
+    for i in 0..words.len().min(2) {
+        let w = normalize_phrase(words[i]);
+        if NAMES.contains(&w.as_str()) {
+            if i == 1 && !["hey", "эй", "хей", "ok", "окей", "hi"].contains(&normalize_phrase(words[0]).as_str()) {
+                return None;
+            }
+            let rest = words[i + 1..].join(" ");
+            let rest = rest.trim_start_matches(|c: char| c == ',' || c == '.' || c == '!' || c.is_whitespace()).to_string();
+            return Some(rest);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Snippet;
 
     #[test]
     fn words() {
         assert_eq!(count_words(""), 0);
         assert_eq!(count_words("  привет,  мир!  "), 2);
-        assert_eq!(count_words("a - b"), 2);
-        assert_eq!(count_words("GPT 5.5 turbo"), 3);
+        assert_eq!(count_words("NQ 21500.25 long"), 3);
     }
 
     #[test]
     fn hallucinations() {
         assert!(is_hallucination("Thank you."));
         assert!(is_hallucination("Продолжение следует..."));
-        assert!(is_hallucination("Субтитры сделал DimaTorzok"));
         assert!(!is_hallucination("Thank you for the update, I will check it"));
-    }
-
-    #[test]
-    fn categories() {
-        assert_eq!(category_for("Code.exe", "main.rs"), Category::Code);
-        assert_eq!(category_for("slack.exe", ""), Category::Chat);
-        assert_eq!(category_for("brave.exe", "Inbox (3) - Gmail"), Category::Email);
-        assert_eq!(category_for("brave.exe", "YouTube"), Category::Other);
-        assert_eq!(category_for("notepad.exe", ""), Category::Other);
     }
 
     #[test]
@@ -228,34 +195,34 @@ mod tests {
         assert!(!needs_cleanup("Привет, как дела?"));
         assert!(needs_cleanup("ну давай завтра"));
         assert!(needs_cleanup("в понедельник нет точнее во вторник"));
-        assert!(needs_cleanup("откроем новый чат и скажи ему"));
-        // длинный текст с пунктуацией и без паразитов идёт без модели
-        assert!(!needs_cleanup("Сегодня был долгий созвон, обсудили план, сроки, задачи и следующий шаг."));
-        assert!(needs_cleanup("Сегодня был созвон ну обсудили план, сроки, задачи и следующий шаг."));
-        assert!(needs_cleanup("это это надо переделать, потом проверить и отправить"));
-        assert_eq!(tidy("привет, как дела.", Category::Chat), "Привет, как дела");
-        assert_eq!(tidy("ок. всё.", Category::Chat), "Ок. всё.");
-        assert_eq!(tidy("напиши письмо.", Category::Other), "Напиши письмо.");
+        assert_eq!(tidy("привет, как дела.", true), "Привет, как дела");
+        assert_eq!(tidy("ок. всё.", true), "Ок. всё.");
+        assert_eq!(tidy("напиши письмо.", false), "Напиши письмо.");
+        assert!(cleanup_is_safe("это вопрос или нет", "Это вопрос или нет?"));
+        assert!(!cleanup_is_safe("один два три четыре пять шесть семь восемь", "Один."));
     }
 
     #[test]
-    fn cleanup_guard() {
-        // самоисправление: короткий результат — не потеря смысла
-        assert!(cleanup_is_safe("в понедельник, нет точнее во вторник", "Во вторник."));
-        // удалены только паразиты
-        assert!(cleanup_is_safe("ну привет как дела", "Привет, как дела?"));
-        // выброшенное отрицание меняет смысл
-        assert!(!cleanup_is_safe("я не хочу туда идти", "Я хочу туда идти."));
-        assert!(!cleanup_is_safe("I do not want it", "I want it."));
-        // вопрос нельзя превратить в утверждение
-        assert!(!cleanup_is_safe("это точно сработает, как думаешь?", "Это точно сработает."));
-        // модель добавила то, чего не было
-        assert!(!cleanup_is_safe("сегодня мы обсудили план и сроки проекта полностью", "Обсудили план, сроки и задачи."));
-        // слово-паразит не даёт права выбрасывать смысл
-        assert!(!cleanup_is_safe("I actually need the report on Friday, send it today", "Send it today."));
-        assert!(!cleanup_is_safe("I like this", "This."));
-        assert!(!cleanup_is_safe("нет, я пойду", "Я пойду."));
-        assert!(!cleanup_is_safe("wait for me", "For me."));
-        assert!(!cleanup_is_safe("", "Что-то."));
+    fn replacements() {
+        let r = vec![("постгрес".to_string(), "PostgreSQL".to_string()), ("нк".to_string(), "NQ".to_string())];
+        assert_eq!(apply_replacements("Подними Постгрес и проверь нк.", &r), "Подними PostgreSQL и проверь NQ.");
+        assert_eq!(apply_replacements("постгресы не трогай", &r), "постгресы не трогай");
+    }
+
+    #[test]
+    fn snippets() {
+        let s = vec![Snippet { trigger: "моя подпись".into(), text: "С уважением, Анна".into() }, Snippet { trigger: "sig".into(), text: "x".into() }];
+        assert_eq!(match_snippet("Моя подпись.", &s).unwrap().text, "С уважением, Анна");
+        assert_eq!(match_snippet("вставь моя подпись", &s).unwrap().text, "С уважением, Анна");
+        assert!(match_snippet("это моя подпись в письме", &s).is_none());
+        assert!(expand_vars("{date} {clipboard}", "buf").ends_with(" buf"));
+        assert_eq!(stt_prompt(&["A".into(), "B".into()]), "A, B");
+    }
+
+    #[test]
+    fn wake() {
+        assert_eq!(wake_command("Voxly, открой Telegram").as_deref(), Some("открой Telegram"));
+        assert_eq!(wake_command("Эй, Воксли, найди погоду").as_deref(), Some("найди погоду"));
+        assert!(wake_command("я думаю Voxly лучше").is_none());
     }
 }

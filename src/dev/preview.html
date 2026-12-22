@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Voxly preview</title>
+<script src="stub.js"></script>
+<script>
+  // Dev-only harness: dev/preview.html?page=tasks&scene=confirm&bg=wall
+  const P = new URLSearchParams(location.search);
+  const page = P.get("page") || "tasks", scene = P.get("scene") || "", bg = P.get("bg") || "";
+  const BG = { wall: "radial-gradient(120% 90% at 70% 10%, #3b5f8f 0%, #1d2f4d 45%, #0c1424 100%)", dark: "#0c0d0e", app: "linear-gradient(180deg,#22262b,#15171a)" };
+  const SCENES = {
+    tasks: { confirm: () => { __emit("agent-task", __SAMPLE.tasks[0]); __emit("agent-confirm", { title: "Press ctrl+enter?", detail: "App: Telegram\nKeys: ctrl+enter\nNote: this sends the message to Anna." }); },
+             tabs: () => {
+               __emit("agent-task", { id: 8, ts: Date.now(), prompt: "Close the other tabs, keep the release notes", status: "running", app: "brave.exe", app_path: "", steps: [
+                 { label: "List browser tabs", status: "ok", detail: "5 tabs in Brave" },
+                 { label: "Open the release notes on GitHub", status: "ok", detail: "" },
+                 { label: "Close 4 browser tabs", status: "ask", detail: "" }], answer: "", sources: [] });
+               __emit("agent-confirm", { title: "Close 4 browser tabs?", detail: "Browser: Brave (port 9222)\nClose: 4 of 5 tabs\n• 4F2A19C0 — Weather — https://www.wetter.de/\n• 91BC0E47 — Telegram — https://web.telegram.org/a/\n• 7D03A5F1 — YouTube — https://www.youtube.com/\n• B81E6C22 — Docs — https://docs.rs/\nKeep:\n• A1C9D840 — Release notes — https://github.com/tauri-apps/tauri/releases" });
+             },
+             list: () => __emit("agent-task", __SAMPLE.tasks[2]) },
+    island: {
+      run: () => __emit("agent-task", { id: 9, ts: Date.now(), prompt: "Открой Telegram, зайди в Избранное и напиши на трёх языках привет, но не отправляй", status: "running", app: "Telegram.exe", app_path: "", steps: [
+        { label: "Open Telegram", status: "ok", detail: "" }, { label: "Read UI", status: "ok", detail: "" }, { label: "Click #35", status: "ok", detail: "" }, { label: "Type “Hallo / Hello / Привет”", status: "run", detail: "" }], answer: "", sources: [] }),
+      confirm: () => { __emit("agent-task", { id: 10, ts: Date.now(), prompt: "Напиши Анне в Telegram, что опоздаю", status: "running", app: "Telegram.exe", app_path: "", steps: [{ label: "Press enter", status: "ask", detail: "" }], answer: "", sources: [] });
+        __emit("agent-confirm", { title: "Send message", detail: "App: Telegram\nTo: Anna\nMessage: Привет! Опоздаю минут на 10, извини." }); },
+      tabs: () => { __emit("agent-task", { id: 11, ts: Date.now(), prompt: "Close the other tabs, keep the release notes", status: "running", app: "brave.exe", app_path: "", steps: [{ label: "Close 4 browser tabs", status: "ask", detail: "" }], answer: "", sources: [] });
+        __emit("agent-confirm", { title: "Close 4 browser tabs?", detail: "Browser: Brave (port 9222)\nClose: 4 of 5 tabs\n• Weather\n• Telegram Web\n• YouTube\n• Freefall — GitHub\nKeep:\n• MNQ1! 21 480 — TradingView" }); },
+      done: () => __emit("agent-task", { id: 12, ts: Date.now(), prompt: "Открой Telegram, зайди в Избранное и напиши на трёх языках привет, но не отправляй", status: "done", app: "Telegram.exe", app_path: "", ms: 13028, steps: [{ label: "Open Telegram", status: "ok" }, { label: "Read UI", status: "ok" }, { label: "Click #35", status: "ok" }, { label: "Type", status: "ok" }], answer: "Открыл Telegram и оставил в «Избранном» черновик: Hallo / Hello / Привет. Не отправлял.", sources: [] }),
+      error: () => __emit("agent-task", { id: 13, ts: Date.now(), prompt: "Find the invoice", status: "error", app: "", app_path: "", ms: 4200, steps: [{ label: "Find files", status: "err" }], answer: "Codex CLI is not signed in. Open a terminal, run `codex login` and choose Sign in with ChatGPT.", sources: [] }),
+    },
+    palette: { clipboard: () => __emit("palette-mode", "clipboard"), processes: () => __emit("palette-mode", "processes") },
+    command: { answer: () => __emit("cmd", { type: "answer", question: "Make this more polite and shorter", text: "Hi Anna, could we move our call to Thursday at 15:00? I'll send the draft before then. Thanks!" }) },
+    overlay: {
+      rec: () => { __emit("overlay-state", { state: "rec", mode: "dictate" }); let t = 0; setInterval(() => __emit("overlay-level", 0.25 + 0.2 * Math.abs(Math.sin((t += 0.35)))), 50); },
+      agent: () => { __emit("overlay-state", { state: "rec", mode: "agent" }); let t = 0; setInterval(() => __emit("overlay-level", 0.3 + 0.2 * Math.abs(Math.sin((t += 0.3)))), 50); },
+      proc: () => __emit("overlay-state", { state: "proc", mode: "dictate" }),
+      idle: () => __emit("overlay-state", { state: "idle", mode: "dictate" }),
+    },
+  };
+  fetch("../" + page + ".html", { cache: "no-store" }).then((r) => r.text()).then((h) => {
+    h = h.replace("<head>", '<head><base href="../">');
+    document.open(); document.write(h); document.close();
+    setTimeout(() => {
+      if (BG[bg]) { document.documentElement.style.background = BG[bg]; document.body.style.background = "transparent"; }
+      const w = +P.get("w"), hh = +P.get("h");
+      if (w) { document.body.style.width = w + "px"; document.body.style.height = hh + "px"; document.body.style.position = "relative"; document.documentElement.style.overflow = "hidden"; }
+      const fn = SCENES[page] && SCENES[page][scene];
+      if (fn) fn();
+    }, 150);
+  });
+</script>

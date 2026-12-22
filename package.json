@@ -1,16 +1,21 @@
 {
   "name": "voxly",
-  "version": "0.2.2",
-  "private": true,
-  "description": "Push-to-talk voice dictation for Windows",
-  "license": "MIT",
+  "version": "0.3.2",
+  "description": "Push-to-talk dictation and a voice agent for Windows",
+    "private": true,
   "scripts": {
-    "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml"
   },
+  "keywords": [],
+  "author": "shainykowfo",
+  "license": "MIT",
+  "type": "commonjs",
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.6"
+    "@fontsource/geist": "^5.3.0",
+    "@fontsource/geist-mono": "^5.3.0",
+    "@tauri-apps/cli": "^2.12.6",
+    "lucide-static": "^1.77.0"
   }
 }

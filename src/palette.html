@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voxly</title>
+<link rel="stylesheet" href="fonts.css">
+<style>
+  :root { --bg: #111213; --pane: #161718; --line: rgba(255,255,255,.08); --hover: rgba(255,255,255,.05); --sel: rgba(255,255,255,.08); --ink: #f4f4f2; --sub: #a9aaad; --faint: rgba(255,255,255,.36);
+    --accent: #7cf0a6; --on-accent: #0b1f14; --danger: #ff5f57; --ease: cubic-bezier(.4,0,.2,1); --spring: cubic-bezier(.25,1,.5,1); }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { padding: 10px; box-sizing: border-box; font: 400 13.5px/1.45 Geist, "Segoe UI Variable Text", "Segoe UI", sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+  .win { height: 100%; background: var(--bg); border: 1px solid rgba(255,255,255,.1); border-radius: 16px; box-shadow: 0 24px 60px rgba(0,0,0,.55); display: flex; flex-direction: column; overflow: hidden; }
+  .win.in { animation: pop .18s var(--spring); }
+  @keyframes pop { from { opacity: 0; transform: scale(.985) translateY(4px); } }
+  .top { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 14px 0 16px; border-bottom: 1px solid var(--line); flex: none; }
+  .top svg { color: var(--faint); flex: none; }
+  .top input { flex: 1; border: 0; background: transparent; outline: none; font: 400 15px Geist, sans-serif; color: var(--ink); }
+  .top input::placeholder { color: var(--faint); }
+  .filters { display: flex; gap: 4px; }
+  .f { height: 26px; padding: 0 9px; border-radius: 7px; border: 0; background: transparent; color: var(--sub); font: 500 12px Geist, sans-serif; cursor: pointer; }
+  .f:hover { background: var(--hover); color: var(--ink); } .f.on { background: var(--sel); color: var(--ink); }
+  .body { flex: 1; display: grid; grid-template-columns: 290px 1fr; min-height: 0; }
+  .body.one { grid-template-columns: 1fr; }
+  .list { overflow: auto; padding: 6px; border-right: 1px solid var(--line); }
+  .body.one .list { border-right: 0; }
+  .list::-webkit-scrollbar { width: 8px; } .list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border-radius: 4px; }
+  .sec { font: 500 11.5px Geist, sans-serif; color: var(--faint); padding: 10px 10px 4px; }
+  .it { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 10px; border-radius: 9px; cursor: default; }
+  .it:hover { background: var(--hover); } .it.on { background: var(--sel); }
+  .it .k { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: rgba(255,255,255,.06); color: var(--sub); flex: none; }
+  .it .k i { width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.2); }
+  .it .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .it .w { color: var(--faint); font-size: 11.5px; flex: none; font-variant-numeric: tabular-nums; }
+  .prev { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--pane); }
+  .prev .content { flex: 1; overflow: auto; padding: 16px 18px; white-space: pre-wrap; word-break: break-word; font: 400 14px/1.6 Geist, sans-serif; color: var(--ink); user-select: text; }
+  .prev .content.code { font: 400 13px/1.55 "Geist Mono", monospace; }
+  .prev .content.img { display: grid; place-items: center; padding: 14px; }
+  .prev img { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: 0 0 0 1px var(--line); background: repeating-conic-gradient(#222 0 25%, #1a1a1a 0 50%) 0 0/16px 16px; }
+  .meta { border-top: 1px solid var(--line); padding: 10px 18px; display: grid; grid-template-columns: 90px 1fr; gap: 4px 12px; font-size: 12px; flex: none; }
+  .meta span:nth-child(odd) { color: var(--faint); } .meta span:nth-child(even) { color: var(--sub); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 42px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 14px; padding: 0 10px 0 16px; flex: none; color: var(--faint); font-size: 12px; }
+  .bar .sp { flex: 1; }
+  .bar b { color: var(--sub); font-weight: 500; }
+  kbd { font: 500 10.5px "Geist Mono", monospace; padding: 2px 5px; border-radius: 5px; background: rgba(255,255,255,.07); color: var(--sub); margin-left: 4px; }
+  .empty { color: var(--faint); padding: 40px 16px; text-align: center; }
+  .empty b { display: block; color: var(--ink); font-weight: 500; margin-bottom: 4px; }
+  /* processes */
+  .ph { display: grid; grid-template-columns: 1fr 60px 80px 96px 64px; gap: 10px; padding: 8px 16px 6px; font: 500 11.5px Geist, sans-serif; color: var(--faint); }
+  .ph button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: right; padding: 0; }
+  .ph button.on { color: var(--ink); }
+  .pr { display: grid; grid-template-columns: 1fr 60px 80px 96px 64px; gap: 10px; align-items: center; height: 38px; padding: 0 10px; margin: 0 6px; border-radius: 9px; }
+  .pr:hover, .pr.on { background: var(--hover); } .pr.on { background: var(--sel); }
+  .pr .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pr .n small { color: var(--faint); margin-left: 6px; font-size: 11.5px; }
+  .pr .v { text-align: right; color: var(--sub); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  .pr .end { height: 26px; border-radius: 999px; border: 0; background: transparent; color: var(--faint); font: 500 12px Geist, sans-serif; cursor: pointer; opacity: 0; }
+  .pr:hover .end, .pr.on .end { opacity: 1; } .pr .end:hover { background: rgba(255,95,87,.12); color: var(--danger); }
+  .hot { color: #ffbd5c !important; }
+  .confirm { position: absolute; inset: 10px; display: grid; place-items: center; background: rgba(0,0,0,.35); border-radius: 16px; }
+  .card { width: 380px; border-radius: 14px; background: #1d1d21; box-shadow: 0 16px 40px rgba(0,0,0,.5), inset 0 0 0 1px rgba(255,255,255,.1); overflow: hidden; animation: pop .2s var(--spring); }
+  .card .h { padding: 16px 18px 4px; font-size: 15px; font-weight: 500; }
+  .card .b { padding: 0 18px 16px; color: var(--sub); font-size: 13px; }
+  .card .ft { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; border-top: 1px solid rgba(255,255,255,.07); }
+  .btn { height: 34px; padding: 0 14px; border-radius: 999px; border: 0; font: 500 13px/1 Geist, sans-serif; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+  .ghost { background: rgba(255,255,255,.06); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+  .red { background: var(--danger); color: #fff; }
+  .red kbd { background: rgba(0,0,0,.18); color: #fff; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="win" id="win" role="dialog" aria-label="Voxly">
+  <div class="top"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+    <input id="q" autocomplete="off" spellcheck="false" aria-label="Search"><div class="filters" id="filters"></div></div>
+  <div class="body" id="body"></div>
+  <div class="bar" id="bar"></div>
+</div>
+<div id="layer"></div>
+<script>
+  const T = window.__TAURI__;
+  const call = (cmd, args = {}) => T.core.invoke("call", { cmd, args });
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const IC = {
+    text: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7V5h16v2M9 19h6M12 5v14"/></svg>',
+    link: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>',
+    image: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>',
+  };
+  let mode = "clipboard", items = [], sel = 0, kind = "", sort = "cpu", enterAction = "paste", timer = 0, confirming = null;
+  const day = (ts) => { const d = new Date(ts), t = new Date(); t.setHours(0, 0, 0, 0); const diff = (t - new Date(d).setHours(0, 0, 0, 0)) / 864e5; return diff <= 0 ? "Today" : diff === 1 ? "Yesterday" : d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" }); };
+  const hm = (ts) => new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const appName = (a) => (a || "").replace(/\.exe$/i, "");
+
+  // ---------- clipboard ----------
+  async function loadClips() { items = await call("clips", { q: $("q").value, kind }); sel = Math.min(sel, Math.max(0, items.length - 1)); drawClips(); }
+  function drawClips() {
+    $("body").className = "body";
+    if (!items.length) { $("body").className = "body one"; $("body").innerHTML = `<div class="list"><div class="empty"><b>${$("q").value || kind ? "Nothing found" : "Nothing copied yet"}</b>${$("q").value || kind ? "" : "Copy text, a link or an image and it shows up here."}</div></div>`; drawBar(); return; }
+    let html = "", last = "";
+    items.forEach((c, i) => {
+      const d = day(c.ts);
+      if (d !== last) { html += `<div class="sec">${d}</div>`; last = d; }
+      const k = c.kind === "color" ? `<span class="k"><i style="background:${esc(c.text.trim())}"></i></span>` : `<span class="k">${IC[c.kind] || IC.text}</span>`;
+      html += `<div class="it ${i === sel ? "on" : ""}" data-i="${i}">${k}<span class="t">${esc(c.text.slice(0, 160).replace(/\s+/g, " "))}</span></div>`;
+    });
+    $("body").innerHTML = `<div class="list" id="list">${html}</div><div class="prev" id="prev"></div>`;
+    document.querySelectorAll(".it").forEach((r) => { r.onclick = () => { sel = +r.dataset.i; drawClips(); }; r.ondblclick = () => use(enterAction === "paste"); });
+    drawPrev(); drawBar();
+    const on = document.querySelector(".it.on"); if (on) on.scrollIntoView({ block: "nearest" });
+  }
+  async function drawPrev() {
+    const c = items[sel]; if (!c) return;
+    const words = c.text.trim().split(/\s+/).length;
+    const meta = `<div class="meta"><span>Application</span><span>${esc(appName(c.app) || "—")}</span><span>Copied</span><span>${day(c.ts)}, ${hm(c.ts)}</span>${c.kind === "image" ? `<span>Size</span><span>${c.w}×${c.h}</span>` : `<span>Content</span><span>${c.text.length} characters · ${words} words</span>`}</div>`;
+    if (c.kind === "image") {
+      $("prev").innerHTML = `<div class="content img"><span style="color:var(--faint)">Loading…</span></div>${meta}`;
+      try { const src = await call("clip_image", { id: c.id }); if (items[sel] === c) $("prev").querySelector(".content").innerHTML = `<img src="${src}" alt="Copied image ${c.w}×${c.h}">`; } catch { }
+    } else if (c.kind === "color") {
+      $("prev").innerHTML = `<div class="content img"><div style="width:120px;height:120px;border-radius:14px;background:${esc(c.text.trim())};box-shadow:inset 0 0 0 1px rgba(255,255,255,.15)"></div></div>${meta}`;
+    } else {
+      const code = /[{};]|=>|&&|--\w|^\s{2,}|\$\w/m.test(c.text);
+      $("prev").innerHTML = `<div class="content ${code ? "code" : ""}">${esc(c.text)}</div>${meta}`;
+    }
+  }
+  async function use(paste) { const c = items[sel]; if (!c) return; await call("clip_use", { id: c.id, paste }); }
+  async function del() { const c = items[sel]; if (!c) return; await call("clip_delete", { id: c.id }); loadClips(); }
+
+  // ---------- processes ----------
+  async function loadProcs() {
+    const all = await call("processes", { sort });
+    const q = $("q").value.toLowerCase();
+    items = all.filter((p) => !q || p.name.toLowerCase().includes(q));
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    drawProcs();
+  }
+  function drawProcs() {
+    $("body").className = "body one";
+    const rows = items.map((p, i) => `<div class="pr ${i === sel ? "on" : ""}" data-i="${i}"><span class="n">${esc(appName(p.name))}${p.count > 1 ? `<small>×${p.count}</small>` : ""}</span><span></span>
+      <span class="v ${p.cpu > 25 ? "hot" : ""}">${p.cpu.toFixed(1)}%</span><span class="v ${p.mem_mb > 1500 ? "hot" : ""}">${p.mem_mb >= 1024 ? (p.mem_mb / 1024).toFixed(1) + " GB" : p.mem_mb + " MB"}</span><button class="end" data-end="${i}">End</button></div>`).join("");
+    $("body").innerHTML = `<div class="list" id="list" style="padding:0 0 6px"><div class="ph"><span>Process</span><span></span><button data-s="cpu" class="${sort === "cpu" ? "on" : ""}">CPU</button><button data-s="mem" class="${sort === "mem" ? "on" : ""}">Memory</button><span></span></div>${rows || `<div class="empty">No matches</div>`}</div>`;
+    document.querySelectorAll(".pr").forEach((r) => (r.onclick = () => { sel = +r.dataset.i; document.querySelectorAll(".pr").forEach((x) => x.classList.toggle("on", x === r)); }));
+    document.querySelectorAll("[data-end]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); sel = +b.dataset.end; askEnd(); }));
+    document.querySelectorAll("[data-s]").forEach((b) => (b.onclick = () => { sort = b.dataset.s; loadProcs(); }));
+    drawBar();
+  }
+  function askEnd() {
+    const p = items[sel]; if (!p) return;
+    confirming = p;
+    $("layer").innerHTML = `<div class="confirm"><div class="card" role="alertdialog" aria-labelledby="ch"><div class="h" id="ch">End ${esc(appName(p.name))}?</div>
+      <div class="b">${p.count > 1 ? `All ${p.count} processes of this app will close.` : "The app will close."} Anything unsaved in it is lost.</div>
+      <div class="ft"><button class="btn ghost" id="no">Cancel<kbd>Esc</kbd></button><button class="btn red" id="yes">End process<kbd>↵</kbd></button></div></div></div>`;
+    $("no").onclick = closeConfirm; $("yes").onclick = doEnd;
+  }
+  function closeConfirm() { confirming = null; $("layer").innerHTML = ""; $("q").focus(); }
+  async function doEnd() { const p = confirming; closeConfirm(); try { await call("process_kill", { name: p.name }); } catch (e) { } setTimeout(loadProcs, 400); }
+
+  // ---------- shell ----------
+  function drawBar() {
+    if (mode === "clipboard") {
+      $("bar").innerHTML = `<span><b>Clipboard history</b> · ${items.length} items</span><span class="sp"></span><span>${enterAction === "paste" ? "Paste" : "Copy"}<kbd>↵</kbd></span><span>${enterAction === "paste" ? "Copy" : "Paste"}<kbd>Ctrl ↵</kbd></span><span>Delete<kbd>Ctrl ⌫</kbd></span><span>Close<kbd>Esc</kbd></span>`;
+    } else {
+      $("bar").innerHTML = `<span><b>Processes</b> · updates every 2 s</span><span class="sp"></span><span>End<kbd>Ctrl ⌫</kbd></span><span>Sort<kbd>Tab</kbd></span><span>Close<kbd>Esc</kbd></span>`;
+    }
+  }
+  function drawFilters() {
+    if (mode !== "clipboard") { $("filters").innerHTML = ""; return; }
+    const f = [["", "All"], ["text", "Text"], ["link", "Links"], ["image", "Images"], ["color", "Colors"]];
+    $("filters").innerHTML = f.map(([v, l]) => `<button class="f ${kind === v ? "on" : ""}" data-k="${v}">${l}</button>`).join("");
+    document.querySelectorAll(".f").forEach((b) => (b.onclick = () => { kind = b.dataset.k; sel = 0; drawFilters(); loadClips(); $("q").focus(); }));
+  }
+  async function open(m) {
+    mode = m; sel = 0; kind = ""; $("q").value = ""; closeConfirm();
+    try { enterAction = (await call("state")).settings.ext.clipboard_enter || "paste"; } catch { }
+    $("q").placeholder = m === "clipboard" ? "Search clipboard" : "Search processes";
+    const w = $("win"); w.classList.remove("in"); void w.offsetWidth; w.classList.add("in");
+    drawFilters();
+    clearInterval(timer);
+    if (m === "clipboard") loadClips(); else { loadProcs(); timer = setInterval(() => !confirming && loadProcs(), 2000); }
+    $("q").focus();
+  }
+  function hide() { clearInterval(timer); closeConfirm(); call("palette_hide"); }
+  function move(d) { if (!items.length) return; sel = (sel + d + items.length) % items.length; mode === "clipboard" ? drawClips() : drawProcs(); const on = document.querySelector(".on[data-i]"); if (on) on.scrollIntoView({ block: "nearest" }); }
+  let qt = 0;
+  $("q").oninput = () => { clearTimeout(qt); qt = setTimeout(() => { sel = 0; mode === "clipboard" ? loadClips() : loadProcs(); }, 90); };
+  document.addEventListener("keydown", (e) => {
+    if (confirming) { if (e.key === "Escape") { e.preventDefault(); closeConfirm(); } else if (e.key === "Enter") { e.preventDefault(); doEnd(); } return; }
+    if (e.key === "Escape") { e.preventDefault(); hide(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+    else if (e.key === "Enter" && mode === "clipboard") { e.preventDefault(); const paste = enterAction === "paste"; use(e.ctrlKey ? !paste : paste); }
+    else if (e.key === "Backspace" && e.ctrlKey) { e.preventDefault(); mode === "clipboard" ? del() : askEnd(); }
+    else if (e.key === "Tab" && mode === "processes") { e.preventDefault(); sort = sort === "cpu" ? "mem" : "cpu"; loadProcs(); }
+  });
+  window.addEventListener("blur", () => setTimeout(() => { if (!document.hasFocus()) hide(); }, 120));
+  T.event.listen("palette-mode", (e) => open(e.payload));
+</script>
+</body>
+</html>
