@@ -1,0 +1,58 @@
+name: Update test
+
+# Installs an older release on a clean Windows and waits until the app has updated itself to the latest one.
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: Version to start from, for example 1.2.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FROM: ${{ inputs.from }}
+          APP: voxly
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $latest = (gh release view --json tagName --jq .tagName).TrimStart('v')
+          if ($latest -eq $env:FROM) { throw "$latest is already the latest release" }
+          gh release download "v$env:FROM" -p '*-windows-x64-setup.exe' -O "$env:RUNNER_TEMP\old.exe"
+          Start-Process "$env:RUNNER_TEMP\old.exe" '/S' -Wait
+          $exe = (Get-ChildItem "$env:LOCALAPPDATA\$env:APP", "$env:LOCALAPPDATA\Programs" -Recurse -Filter "$env:APP.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $exe) { throw 'the app is not installed' }
+          function Version { try { (Get-Item $exe).VersionInfo.ProductVersion -replace '^(\d+\.\d+\.\d+).*', '$1' } catch { '' } }
+          $before = Version
+          "installed: $before, latest: $latest, $exe"
+          if ($before -ne $env:FROM) { throw "expected $env:FROM" }
+          Start-Process $exe
+          # The first round gives the app time to download. Then it is closed, as a user would do, and started again.
+          foreach ($round in 1..5) {
+            Start-Sleep 75
+            if ((Version) -eq $latest) { break }
+            "round ${round}: still $(Version), closing the app"
+            taskkill /IM "$env:APP.exe" 2>&1 | Out-Null
+            Start-Sleep 30
+            if ((Version) -eq $latest) { break }
+            Get-Process $env:APP -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 2
+            Start-Process $exe
+          }
+          $after = Version
+          "after: $after"
+          if ($after -ne $latest) { throw 'the app did not update' }
+          Get-Process $env:APP -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Process $exe
+          Start-Sleep 15
+          if (-not (Get-Process $env:APP -ErrorAction SilentlyContinue)) { throw 'the new version does not start' }
+          "the new version starts"
+          $global:LASTEXITCODE = 0
