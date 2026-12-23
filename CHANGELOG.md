@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Update button in the sidebar: check, download and install without opening GitHub
+
 ## 0.5.0
 
 Voxly does one thing now: dictation. It got smarter about text and lighter in the background.

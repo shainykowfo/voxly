@@ -464,11 +464,24 @@ function appTab() {
   flag("auto", "autostart"); flag("snd", "sounds"); flag("idle", "pill_idle"); flag("keep", "keep_clipboard"); flag("start", "paste_to_start");
   update();
 }
+// one button in the sidebar: checks, downloads, installs
+function sideUpdate(u) {
+  const b = $("#upbtn"), ready = u.state === "ready";
+  const label = { idle: "Check for updates", checking: "Checking…", latest: "Up to date", downloading: `Downloading ${u.version}…`, ready: `Update to ${u.version}`, error: "Check again" }[u.state];
+  b.hidden = !u.enabled;
+  b.disabled = ["checking", "downloading"].includes(u.state);
+  b.classList.toggle("ready", ready);
+  b.title = u.error || (u.state === "latest" ? "Check for updates" : label);
+  b.setAttribute("aria-label", label);
+  b.innerHTML = `${icon("refresh-cw", 17)}<span>${esc(label)}</span>`;
+  b.onclick = () => api(ready ? "update_install" : "update_check").catch(fail);
+}
 async function update(u) {
-  if (!$("#upd")) return;
   u = u || (await api("update_status"));
+  if (!u) return;
+  sideUpdate(u);
   const box = $("#upd");
-  if (!box || !u) return;
+  if (!box) return;
   const text = u.enabled ? { idle: "Voxly looks for new versions by itself.", checking: "Checking…", latest: "This is the latest version.", downloading: `Downloading ${esc(u.version)}…`, ready: `Version ${esc(u.version)} is ready. It installs when you quit Voxly.`, error: "The update didn't work. Voxly tries again later." }[u.state] : "This build is updated by hand.";
   box.innerHTML = set(`Voxly ${esc(u.current)}`, text, u.enabled ? `<button class="btn ${u.state === "ready" ? "primary" : ""}" id="ugo" ${["checking", "downloading"].includes(u.state) ? "disabled" : ""}>${u.state === "ready" ? "Restart now" : "Check for updates"}</button>` : "");
   if ($("#ugo")) $("#ugo").onclick = () => api(u.state === "ready" ? "update_install" : "update_check").catch(fail);
@@ -623,6 +636,7 @@ const VIEWS = { home: viewHome, history: viewHistory, dictionary: viewDictionary
   applyTheme();
   const [p, sub] = location.hash.slice(1).split("/");
   go(p || "home", sub);
+  update().catch(() => {});
   if (!S.settings.onboarded || !S.has_key) onboarding(0);
   document.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey || e.metaKey) || $("#layer").innerHTML) return;

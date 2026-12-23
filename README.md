@@ -50,7 +50,7 @@ The macOS version is newer than the Windows one. Every release is built and star
 
 ### Updates
 
-Voxly asks GitHub for a new version when it starts and every four hours. It downloads the update, checks its signature, and installs it when you quit, when the computer has been idle for ten minutes, or right away if you press **Restart now** in Settings.
+Voxly asks GitHub for a new version when it starts and every four hours. It downloads the update, checks its signature, and installs it when you quit, when the computer has been idle for ten minutes, or right away if you press **Update** in the sidebar.
 
 The voice agent, "Edit with voice" and the extensions from 0.3 are gone since 0.5. If you need them, [0.3.6](https://github.com/shainykowfo/voxly/releases/tag/v0.3.6) stays available.
 

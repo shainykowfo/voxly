@@ -34,7 +34,7 @@ if (!window.__TAURI__) {
   if (has("many")) for (let i = 0; i < 400; i++) items.push({ ...item(rows[i % rows.length], i + 50), ts: now - (60 + i * 5) * H });
   const lim = (model, left) => ({ model, left, limit: left === null ? null : 100 });
   const state = () => ({
-    settings: structuredClone(settings), has_key: key, upgraded: has("news"), version: "0.5.0", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true, perms: has("noperm") ? { accessibility: false } : { accessibility: true }, dir: "C:\\Users\\you\\AppData\\Roaming\\Voxly",
+    settings: structuredClone(settings), has_key: key, upgraded: has("news"), version: "0.5.1", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true, perms: has("noperm") ? { accessibility: false } : { accessibility: true }, dir: "C:\\Users\\you\\AppData\\Roaming\\Voxly",
     limits: { listen: [lim("whisper-large-v3", has("low") ? 3 : 64), lim("whisper-large-v3-turbo", has("low") ? 0 : 88)], edit: [lim("qwen/qwen3.8-27b", 71), lim("openai/gpt-oss-120b", 97), lim("openai/gpt-oss-20b", null)] },
   });
   const listeners = {}, emit = (ev, x) => (listeners[ev] || []).forEach((f) => f(x));
@@ -58,7 +58,7 @@ if (!window.__TAURI__) {
       case "history_fix": { const i = find(a.id); i.text = a.text; i.edited = true; return { item: { ...i }, learn: [{ from: "Гартенштрассе", term: "Gartenstraße" }] }; }
       case "history_retry": Object.assign(find(a.id), { status: "ok", text: "Now it worked.", error: "", audio: false }); return find(a.id);
       case "apps": return ["claude.exe", "telegram.exe", "figma.exe", "chrome.exe", "excel.exe"];
-      case "update_status": return { enabled: true, current: "0.5.0", state: qs.get("upd") || "latest", version: "0.5.1", error: null };
+      case "update_status": return { enabled: true, current: "0.5.1", state: qs.get("upd") || "latest", version: "0.5.2", error: null };
       case "mic_level": return Math.random() * 0.25;
       case "capture_start": setTimeout(() => emit("hotkey-captured", qs.get("cap") || "LCtrl+F9"), 500); return null;
       default: return null;
