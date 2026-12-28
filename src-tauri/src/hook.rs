@@ -29,6 +29,8 @@ pub enum HotEvent {
     Enter,
     /// Записанное сочетание (режим записи в настройках). "Esc" — отмена.
     Captured(String),
+    /// Уже нажатые клавиши во время записи сочетания (для показа в кнопке).
+    Progress(String),
     /// Печатный сниппет: стереть n символов и вставить текст.
     Snippet(usize, String),
 }
@@ -46,6 +48,10 @@ pub static RECORDING: AtomicBool = AtomicBool::new(false);
 pub static ENTER_GRAB: AtomicBool = AtomicBool::new(false);
 /// Запись сочетания для настроек.
 pub static CAPTURE: AtomicBool = AtomicBool::new(false);
+/// Сколько ждём сочетание в настройках, прежде чем запись отменится сама.
+const CAPTURE_TIMEOUT_MS: u64 = 8000;
+/// Номер последней записи сочетания: старый таймер её не отменит.
+static CAPTURE_GEN: AtomicU64 = AtomicU64::new(0);
 /// Сколько раз человек сам печатал или кликал: по нему видно, что курсор остался там, куда вставили текст.
 pub static ACTIVITY: AtomicU64 = AtomicU64::new(0);
 /// VK маркер-клавиши сниппетов (0 — выключено).
@@ -89,6 +95,46 @@ fn clicked() {
 fn send(e: HotEvent) {
     if let Some(tx) = TX.get() {
         let _ = tx.send(e);
+    }
+}
+
+/// Начать запись сочетания: старые клавиши не должны попасть в новое.
+pub fn capture_start() {
+    capture_start_ms(CAPTURE_TIMEOUT_MS);
+}
+
+fn capture_start_ms(ms: u64) {
+    if let Ok(mut g) = ST.lock() {
+        if let Some(st) = g.as_mut() {
+            st.captured.clear();
+        }
+    }
+    let gen = CAPTURE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    CAPTURE.store(true, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let mut guard = ST.lock().unwrap();
+        if CAPTURE_GEN.load(Ordering::SeqCst) != gen || !CAPTURE.load(Ordering::Relaxed) {
+            return;
+        }
+        CAPTURE_GEN.fetch_add(1, Ordering::SeqCst);
+        CAPTURE.store(false, Ordering::Relaxed);
+        if let Some(st) = guard.as_mut() {
+            st.captured.clear();
+        }
+        drop(guard);
+        send(HotEvent::Captured("Esc".into()));
+    });
+}
+
+/// Отменить запись сочетания.
+pub fn capture_cancel() {
+    CAPTURE_GEN.fetch_add(1, Ordering::SeqCst);
+    CAPTURE.store(false, Ordering::Relaxed);
+    if let Ok(mut g) = ST.lock() {
+        if let Some(st) = g.as_mut() {
+            st.captured.clear();
+        }
     }
 }
 
@@ -307,10 +353,12 @@ fn handle(vk: u16, scan: u32, down: bool) -> bool {
         if down {
             if !st.captured.contains(&vk) {
                 st.captured.push(vk);
+                send(HotEvent::Progress(combo_name(&st.captured)));
             }
         } else if st.down.is_empty() || st.down.iter().all(|k| !st.captured.contains(k)) {
             let name = if st.captured == [VK_ESCAPE] { "Esc".to_string() } else { combo_name(&st.captured) };
             st.captured.clear();
+            CAPTURE_GEN.fetch_add(1, Ordering::SeqCst);
             CAPTURE.store(false, Ordering::Relaxed);
             send(HotEvent::Captured(name));
             if matches!(vk, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU) {
@@ -450,6 +498,33 @@ fn handle(vk: u16, scan: u32, down: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{channel, Receiver};
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    static TEST_RX: Mutex<Option<Receiver<HotEvent>>> = Mutex::new(None);
+
+    fn setup() -> std::sync::MutexGuard<'static, ()> {
+        let g = TEST_LOCK.lock().unwrap();
+        let mut rx = TEST_RX.lock().unwrap();
+        if rx.is_none() {
+            let (tx, r) = channel();
+            let _ = TX.set(tx);
+            *rx = Some(r);
+        }
+        while rx.as_ref().unwrap().try_recv().is_ok() {}
+        drop(rx);
+        CAPTURE_GEN.fetch_add(1, Ordering::SeqCst);
+        CAPTURE.store(false, Ordering::Relaxed);
+        *ST.lock().unwrap() = None;
+        BINDINGS.lock().unwrap().clear();
+        os::TEST_UP.store(false, Ordering::Relaxed);
+        g
+    }
+
+    fn events() -> Vec<HotEvent> {
+        TEST_RX.lock().unwrap().as_ref().unwrap().try_iter().collect()
+    }
+
     #[test]
     fn parse_names() {
         let b = parse("LCtrl+LAlt").unwrap();
@@ -466,28 +541,26 @@ mod tests {
 
     #[test]
     fn state_machine() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let _ = TX.set(tx);
+        let _g = setup();
         assert!(safe_combo("RAlt") && safe_combo("LCtrl+LWin") && safe_combo("RAlt+Space") && safe_combo("F8") && safe_combo("Ctrl+Shift+V"));
         assert!(!safe_combo("R") && !safe_combo("K") && !safe_combo("Space") && !safe_combo("Enter") && !safe_combo("1") && !safe_combo(""));
         set_bindings(vec![(Action::Dictate, "RAlt".into()), (Action::HandsFree, "RAlt+Space".into()), (Action::PasteLast, "Ctrl+Shift+V".into())]);
-        let ev = || rx.try_iter().collect::<Vec<_>>();
         // RAlt: down/up
         handle(VK_RMENU, 0, true);
         handle(VK_RMENU, 0, false);
-        assert_eq!(ev(), vec![HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate)]);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate)]);
         // RAlt + Space → hands-free, Space проглочен
         handle(VK_RMENU, 0, true);
         assert!(handle(VK_SPACE, 0x39, true));
         assert!(handle(VK_SPACE, 0x39, false));
         handle(VK_RMENU, 0, false);
-        assert_eq!(ev(), vec![HotEvent::Down(Action::Dictate), HotEvent::Down(Action::HandsFree), HotEvent::Up(Action::HandsFree), HotEvent::Up(Action::Dictate)]);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::Down(Action::HandsFree), HotEvent::Up(Action::HandsFree), HotEvent::Up(Action::Dictate)]);
         // RAlt + Q (AltGr-символ) → OtherKey, не глотаем
         handle(VK_RMENU, 0, true);
         assert!(!handle(0x51, 0x10, true));
         handle(0x51, 0x10, false);
         handle(VK_RMENU, 0, false);
-        assert_eq!(ev(), vec![HotEvent::Down(Action::Dictate), HotEvent::OtherKey, HotEvent::Up(Action::Dictate)]);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::OtherKey, HotEvent::Up(Action::Dictate)]);
         // Ctrl+Shift+V — проглочено, лишний Alt — нет
         handle(VK_LCONTROL, 0, true);
         handle(VK_LSHIFT, 0, true);
@@ -495,14 +568,14 @@ mod tests {
         assert!(handle(0x56, 0x2F, false));
         handle(VK_LSHIFT, 0, false);
         handle(VK_LCONTROL, 0, false);
-        assert_eq!(ev(), vec![HotEvent::Down(Action::PasteLast), HotEvent::Up(Action::PasteLast)]);
+        assert_eq!(events(), vec![HotEvent::Down(Action::PasteLast), HotEvent::Up(Action::PasteLast)]);
         // модификатор-сочетание длиннее уже сработавшего
         set_bindings(vec![(Action::Dictate, "RAlt".into()), (Action::HandsFree, "RAlt+RCtrl".into())]);
         handle(VK_RMENU, 0, true);
         handle(VK_RCONTROL, 0, true);
         handle(VK_RCONTROL, 0, false);
         handle(VK_RMENU, 0, false);
-        assert_eq!(ev(), vec![HotEvent::Down(Action::Dictate), HotEvent::Down(Action::HandsFree), HotEvent::Up(Action::HandsFree)]);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::Down(Action::HandsFree), HotEvent::Up(Action::HandsFree)]);
         // отпускание Win пропало (Win+L) — следующее нажатие снова работает
         os::TEST_UP.store(true, Ordering::Relaxed);
         handle(VK_LWIN, 0, true);
@@ -510,18 +583,71 @@ mod tests {
         assert!(!ST.lock().unwrap().as_ref().unwrap().down.contains(&VK_LWIN));
         handle(VK_RMENU, 0, false);
         os::TEST_UP.store(false, Ordering::Relaxed);
-        assert_eq!(ev(), vec![HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate)]);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate)]);
         // набор текста считается, клавиши Voxly — нет
         let n = ACTIVITY.load(Ordering::Relaxed);
         handle(0x51, 0x10, true);
         handle(0x51, 0x10, false);
         assert_eq!(ACTIVITY.load(Ordering::Relaxed), n + 1);
         // запись сочетания
-        CAPTURE.store(true, Ordering::Relaxed);
+        capture_start();
         handle(VK_LCONTROL, 0, true);
         handle(VK_F9, 0, true);
         handle(VK_F9, 0, false);
         handle(VK_LCONTROL, 0, false);
-        assert_eq!(ev(), vec![HotEvent::Captured("LCtrl+F9".into())]);
+        assert_eq!(events(), vec![HotEvent::Progress("LCtrl".into()), HotEvent::Progress("LCtrl+F9".into()), HotEvent::Captured("LCtrl+F9".into())]);
+    }
+
+    #[test]
+    fn capture_cancel_clears_old_keys() {
+        let _g = setup();
+        set_bindings(vec![(Action::Dictate, "RAlt".into())]);
+        capture_start();
+        handle(VK_LCONTROL, 0, true);
+        assert_eq!(ST.lock().unwrap().as_ref().unwrap().captured, vec![VK_LCONTROL]);
+        capture_cancel();
+        assert!(!CAPTURE.load(Ordering::Relaxed));
+        assert!(ST.lock().unwrap().as_ref().unwrap().captured.is_empty());
+        handle(VK_LCONTROL, 0, false);
+        let _ = events();
+        capture_start();
+        handle(VK_F8, 0, true);
+        handle(VK_F8, 0, false);
+        let evs = events();
+        assert!(evs.iter().any(|e| matches!(e, HotEvent::Captured(n) if n == "F8")), "{evs:?}");
+        assert!(evs.iter().all(|e| !format!("{e:?}").contains("LCtrl")), "{evs:?}");
+    }
+
+    #[test]
+    fn capture_times_out_by_itself() {
+        let _g = setup();
+        capture_start_ms(40);
+        assert!(CAPTURE.load(Ordering::Relaxed));
+        handle(VK_LCONTROL, 0, true);
+        std::thread::sleep(std::time::Duration::from_millis(140));
+        assert!(!CAPTURE.load(Ordering::Relaxed));
+        assert!(ST.lock().unwrap().as_ref().unwrap().captured.is_empty());
+        let evs = events();
+        assert!(evs.iter().any(|e| matches!(e, HotEvent::Captured(n) if n == "Esc")), "{evs:?}");
+        handle(VK_LCONTROL, 0, false);
+        // обычная запись не отменяется старым таймером
+        let _ = events();
+        capture_start_ms(60);
+        handle(VK_F9, 0, true);
+        handle(VK_F9, 0, false);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let caps: Vec<String> = events().into_iter().filter_map(|e| if let HotEvent::Captured(n) = e { Some(n) } else { None }).collect();
+        assert_eq!(caps, vec!["F9".to_string()]);
+    }
+
+    #[test]
+    fn altgr_with_modifier_only_binding() {
+        let _g = setup();
+        set_bindings(vec![(Action::Dictate, "RAlt".into())]);
+        handle(VK_RMENU, 0, true);
+        assert!(!handle(0x51, 0x10, true));
+        handle(0x51, 0x10, false);
+        handle(VK_RMENU, 0, false);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::OtherKey, HotEvent::Up(Action::Dictate)]);
     }
 }

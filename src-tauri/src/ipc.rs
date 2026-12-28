@@ -35,7 +35,7 @@ fn validate(s: &Settings) -> Result<(), String> {
     if h.dictate.trim().is_empty() {
         return Err("The dictation shortcut can't be empty".into());
     }
-    let mut seen: Vec<(&str, String)> = vec![];
+    let norm = |k: &str| k.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
     for (name, k) in [("Dictate", &h.dictate), ("Hands-free", &h.handsfree), ("Paste last text", &h.paste_last)] {
         if k.trim().is_empty() {
             continue;
@@ -43,11 +43,15 @@ fn validate(s: &Settings) -> Result<(), String> {
         if !hook::safe_combo(k) {
             return Err(format!("{name}: \"{k}\" would fire while you type. Add Ctrl, Alt or Shift"));
         }
-        let norm = k.to_lowercase().replace(' ', "");
-        if let Some((other, _)) = seen.iter().find(|(_, n)| *n == norm) {
-            return Err(format!("{name} and {other} use the same shortcut"));
+    }
+    // Dictate и Hands-free могут делить одну клавишу; Paste last text не делит ни с кем.
+    let paste = norm(&h.paste_last);
+    if !paste.is_empty() {
+        for (name, k) in [("Dictate", &h.dictate), ("Hands-free", &h.handsfree)] {
+            if !k.trim().is_empty() && norm(k) == paste {
+                return Err(format!("{name} and Paste last text use the same shortcut"));
+            }
         }
-        seen.push((name, norm));
     }
     Ok(())
 }
@@ -267,8 +271,12 @@ async fn run(app: &AppHandle, core: &CoreRef, cmd: &str, args: &Value) -> Result
             core.icons.lock().unwrap().insert(path, url.clone());
             Ok(json!(url))
         }
-        "capture_start" | "capture_cancel" => {
-            hook::CAPTURE.store(cmd == "capture_start", Ordering::Relaxed);
+        "capture_start" => {
+            hook::capture_start();
+            Ok(Value::Null)
+        }
+        "capture_cancel" => {
+            hook::capture_cancel();
             Ok(Value::Null)
         }
         "mic_start" => {
@@ -333,7 +341,14 @@ mod tests {
     fn shortcuts_are_checked() {
         let mut s = Settings::default();
         assert!(validate(&s).is_ok());
+        // Hands-free на той же клавише, что и Dictate, — можно (без учёта регистра и пробелов)
+        s.hotkeys.handsfree = " ralt ".into();
+        assert!(validate(&s).is_ok());
+        // Paste last text не делит клавишу ни с Dictate, ни с Hands-free
         s.hotkeys.paste_last = "RAlt".into();
+        assert!(validate(&s).unwrap_err().contains("same shortcut"));
+        s.hotkeys.handsfree = "RAlt+Space".into();
+        s.hotkeys.paste_last = " ralt + space ".into();
         assert!(validate(&s).unwrap_err().contains("same shortcut"));
         s.hotkeys.paste_last = "K".into();
         assert!(validate(&s).unwrap_err().contains("while you type"));

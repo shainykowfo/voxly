@@ -608,7 +608,7 @@ pub fn faithful(raw: &str, out: &str) -> bool {
     }
     let lost = a.difference(&b).count();
     let added = b.difference(&a).count();
-    let may_lose = if says(&toks(raw), BACKTRACK) { a.len() * 6 / 10 } else { a.len() * 4 / 10 };
+    let may_lose = if says(&toks(raw), BACKTRACK) { a.len() * 6 / 10 } else { a.len() * 2 / 10 };
     let words = (count_words(raw), count_words(out));
     lost <= may_lose.max(2) && added <= (b.len() * 3 / 10).max(3) && words.1 <= words.0 * 5 / 4 + 5
 }
@@ -854,6 +854,11 @@ mod tests {
         assert!(!faithful("один апельсин два яблока три груши четыре банана пять слив шесть вишен", "Фрукты."));
         assert!(!faithful("Ты придёшь завтра?", "Ты придёшь завтра."));
         assert!(faithful("нужно три вещи первое купить билет второе написать хозяину третье отменить страховку", "Нужно три вещи:\n1. Купить билет.\n2. Написать хозяину.\n3. Отменить страховку."));
+        assert!(!faithful(
+            "сегодня утром открыл ноутбук проверил почту написал ответ коллеге выпил кофе пошёл встречу проект сроки бюджет",
+            "Сегодня утром открыл ноутбук, проверил почту, написал ответ, коллеге выпил."
+        ));
+        assert!(faithful("ну короче я посмотрел новую версию и она открывается быстро", "Я посмотрел новую версию, и она открывается быстро."));
     }
 
     #[test]

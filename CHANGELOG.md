@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0
+
+**Shortcuts**
+- You can set Hands-free to the same key as Dictate. Tap the key to start listening, tap it again to finish, or hold it and talk
+- Every shortcut row now has a list of ready-made keys next to it, without recording anything
+- The shortcut is shown while you press the keys
+- Recording a shortcut cancels when you press Esc, click outside, leave the page or switch to another window. It also cancels by itself after 8 seconds, so the keyboard never stays blocked
+- A mistake is shown right under the shortcut row that caused it
+
+**Recognition**
+- Long pauses inside a hands-free recording are shortened before sending, so long speech fits the limit
+- Made-up subtitle credits are removed even when they appear in the middle of the text
+- Speech missed after a long pause is sent again and put back in its place
+- Almost correct names from your dictionary are fixed by their sound
+- Cleaned text keeps your words closer when there is no self-correction
+
+**Dictation**
+- After you release push-to-talk, Voxly records a moment more, so the last word is not cut off
+- With a hands-free recording, Right Alt plus another key (for example AltGr+Q for @) types the symbol and does not stop the recording
+- Tap and hold timings are calmer: in one-tap mode a hold under 400 ms starts hands-free listening, in double-tap mode the second tap is waited for 450 ms
+
 ## 0.5.1
 
 - Update button in the sidebar: check, download and install without opening GitHub

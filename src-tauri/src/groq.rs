@@ -93,6 +93,8 @@ pub struct Transcript {
     pub lang: String,
     /// Whisper зациклился и повторяет одно и то же.
     pub looped: bool,
+    /// Сегменты с временем (секунды) и текстом; выдумки и титры выброшены.
+    pub parts: Vec<(f32, f32, String)>,
 }
 
 /// Имя языка из verbose_json → код ISO 639-1.
@@ -141,8 +143,31 @@ fn parse(v: &Value, lang: &str) -> Transcript {
         (quiet > 0.6 && sure < -0.8) || (quiet > 0.3 && crate::text::is_hallucination(s["text"].as_str().unwrap_or("")))
     };
     let full = v["text"].as_str().unwrap_or("").trim().to_string();
-    let text = if segs.iter().any(made_up) { segs.iter().filter(|s| !made_up(s)).filter_map(|s| s["text"].as_str()).collect::<String>().trim().to_string() } else { full };
-    Transcript { text, lang: lang_code(v["language"].as_str().unwrap_or(lang)), looped: segs.iter().any(|s| num(s, "compression_ratio") > 2.8) }
+    let mut parts: Vec<(f32, f32, String)> = vec![];
+    for s in segs {
+        if made_up(s) {
+            continue;
+        }
+        let raw = s["text"].as_str().unwrap_or("");
+        let clean = crate::text::drop_subtitles(raw);
+        let clean = clean.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        parts.push((num(s, "start") as f32, num(s, "end") as f32, clean.to_string()));
+    }
+    let assembled = if segs.is_empty() {
+        full
+    } else {
+        parts.iter().map(|p| p.2.as_str()).collect::<Vec<_>>().join(" ").trim().to_string()
+    };
+    let text = crate::text::drop_subtitles(&assembled).trim().to_string();
+    Transcript {
+        text,
+        lang: lang_code(v["language"].as_str().unwrap_or(lang)),
+        looped: segs.iter().any(|s| num(s, "compression_ratio") > 2.8),
+        parts,
+    }
 }
 
 pub async fn transcribe(c: &reqwest::Client, key: &str, flac: Vec<u8>, lang: &str, prompt: &str, model: &str, q: &Quota) -> Result<Transcript, Fail> {

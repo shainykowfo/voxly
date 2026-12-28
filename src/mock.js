@@ -32,18 +32,45 @@ if (!window.__TAURI__) {
   const item = ([app, text, raw, h, lang, more = {}], i) => ({ id: i + 1, ts: now - h * H, kind: "dictation", text, raw: raw || text, app, app_path: "", style: "", lang, words: text ? text.split(/\s+/).length : 0, duration_ms: 1200 + text.length * 60, latency_ms: 560 + i * 37, status: "ok", error: "", audio: false, letter: false, edited: false, ...more });
   let items = rows.map(item), trash = [];
   if (has("many")) for (let i = 0; i < 400; i++) items.push({ ...item(rows[i % rows.length], i + 50), ts: now - (60 + i * 5) * H });
+  const normKey = (k) => String(k || "").toLowerCase().replace(/\s+/g, "");
+  const mods = new Set(["lctrl", "rctrl", "ctrl", "lalt", "ralt", "alt", "lshift", "rshift", "shift", "lwin", "rwin"]);
+  const safeCombo = (s) => {
+    const parts = String(s || "").split("+").map((x) => x.trim()).filter(Boolean);
+    if (!parts.length) return false;
+    const modCount = parts.filter((p) => mods.has(p.toLowerCase())).length;
+    const rest = parts.filter((p) => !mods.has(p.toLowerCase()));
+    if (rest.length > 1) return false;
+    if (!rest.length) return modCount > 0;
+    const t = rest[0].toUpperCase();
+    if (!modCount) return /^F([1-9]|1[0-9]|2[0-4])$/.test(t) || t === "PAUSE" || t === "SCROLLLOCK";
+    return true;
+  };
+  const validate = (s) => {
+    const h = s.hotkeys || {};
+    if (!String(h.dictate || "").trim()) throw "The dictation shortcut can't be empty";
+    for (const [name, k] of [["Dictate", h.dictate], ["Hands-free", h.handsfree], ["Paste last text", h.paste_last]]) {
+      if (!String(k || "").trim()) continue;
+      if (!safeCombo(k)) throw `${name}: "${k}" would fire while you type. Add Ctrl, Alt or Shift`;
+    }
+    const paste = normKey(h.paste_last);
+    if (paste) {
+      for (const [name, k] of [["Dictate", h.dictate], ["Hands-free", h.handsfree]]) {
+        if (String(k || "").trim() && normKey(k) === paste) throw `${name} and Paste last text use the same shortcut`;
+      }
+    }
+  };
   const lim = (model, left) => ({ model, left, limit: left === null ? null : 100 });
   const state = () => ({
     settings: structuredClone(settings), has_key: key, upgraded: has("news"), version: "0.5.1", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true, perms: has("noperm") ? { accessibility: false } : { accessibility: true }, dir: "C:\\Users\\you\\AppData\\Roaming\\Voxly",
     limits: { listen: [lim("whisper-large-v3", has("low") ? 3 : 64), lim("whisper-large-v3-turbo", has("low") ? 0 : 88)], edit: [lim("qwen/qwen3.8-27b", 71), lim("openai/gpt-oss-120b", 97), lim("openai/gpt-oss-20b", null)] },
   });
-  const listeners = {}, emit = (ev, x) => (listeners[ev] || []).forEach((f) => f(x));
+  const listeners = {};
   const find = (id) => items.find((i) => i.id === id);
   window.MOCK_ON = (ev, fn) => (listeners[ev] ||= []).push(fn);
   window.MOCK = async (cmd, a) => {
     switch (cmd) {
       case "state": case "onboarded": case "settings_import": return state();
-      case "settings_set": { const h = a.settings.hotkeys; if (h.handsfree && h.handsfree === h.dictate) throw "Hands-free and Dictate use the same shortcut"; settings = structuredClone(a.settings); return state(); }
+      case "settings_set": validate(a.settings); settings = structuredClone(a.settings); return state();
       case "settings_reset": settings = defaults(); return state();
       case "settings_export": return "C:\\Users\\you\\Downloads\\voxly-settings.json";
       case "wipe": items = []; key = false; settings = { ...defaults(), onboarded: false }; return state();
@@ -60,7 +87,7 @@ if (!window.__TAURI__) {
       case "apps": return ["claude.exe", "telegram.exe", "figma.exe", "chrome.exe", "excel.exe"];
       case "update_status": return { enabled: true, current: "0.5.1", state: qs.get("upd") || "latest", version: "0.5.2", error: null };
       case "mic_level": return Math.random() * 0.25;
-      case "capture_start": setTimeout(() => emit("hotkey-captured", qs.get("cap") || "LCtrl+F9"), 500); return null;
+      case "capture_start": case "capture_cancel": return null;
       default: return null;
     }
   };

@@ -222,6 +222,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Hands-free назначен на ту же клавишу, что и Dictate (без учёта регистра и пробелов).
+    pub fn same_key(&self) -> bool {
+        let norm = |k: &str| k.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        let dictate = norm(&self.hotkeys.dictate);
+        !dictate.is_empty() && norm(&self.hotkeys.handsfree) == dictate
+    }
+
+    /// Короткий тап включает запись без рук: одна клавиша на оба дела или режим single.
+    pub fn tap_once(&self) -> bool {
+        self.same_key() || self.toggle_trigger == "single"
+    }
+
     fn seed_dictionary(&mut self, terms: &[&str], aliases: &[(&str, &str)]) {
         for t in terms {
             if !self.dictionary.iter().any(|d| d.from.trim().is_empty() && d.term.eq_ignore_ascii_case(t)) {
@@ -411,5 +423,20 @@ mod tests {
         assert!(s.polish && s.letters && s.autostart && s.language_lock.is_empty());
         assert_eq!(crate::text::apply_replacements("Открой гитхаб, потом гитоб.", &s.replacements()), "Открой GitHub, потом GitHub.");
         assert_eq!(s.terms().iter().filter(|t| *t == "Groq").count(), 1);
+    }
+
+    #[test]
+    fn same_key_and_tap_once() {
+        let mut s = Settings::default();
+        assert!(!s.same_key() && !s.tap_once());
+        s.hotkeys.handsfree = " ralt ".into();
+        assert!(s.same_key() && s.tap_once());
+        s.hotkeys.handsfree.clear();
+        assert!(!s.same_key() && !s.tap_once());
+        s.hotkeys.handsfree = "RAlt+Space".into();
+        s.toggle_trigger = "single".into();
+        assert!(!s.same_key() && s.tap_once());
+        s.toggle_trigger = "double".into();
+        assert!(!s.tap_once());
     }
 }

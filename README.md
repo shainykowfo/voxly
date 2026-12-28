@@ -1,4 +1,4 @@
-![Voxly](docs/media/cover.webp)
+![Voxly: raw speech turns into a finished letter](docs/media/cover.webp)
 
 # Voxly
 
@@ -19,6 +19,7 @@ Dictation for Windows and macOS. Hold a key, speak, and finished text appears in
 - **It keeps your meaning.** The result is compared with what you said. If words went missing or something was added, Voxly uses the plain transcript with light fixes instead.
 - **It fits the app.** Short in chats, full sentences in email, exact terms in code editors. You can edit the styles.
 - **It learns your words.** Fix a name in the history, and Voxly offers to write it that way from now on. Snippets insert whole blocks of text.
+- **It copes with pauses.** Think for ten seconds in the middle of a sentence: long silence is taken out before recognition, and a part that was skipped is heard again.
 - **It does not lose a recording.** If the internet or the free limit is gone, the audio stays on your computer and you can try again later.
 
 ![History: every dictation with the text that was heard](docs/media/history.webp)
@@ -33,6 +34,8 @@ Dictation for Windows and macOS. Hold a key, speak, and finished text appears in
 | Double-tap `Right Alt` | Hands-free until the next tap or `Enter` |
 | `Right Alt` + `Space` | Hands-free with one press |
 | `Esc` | Cancel |
+
+Prefer one key for everything? In Settings → Shortcuts, set Hands-free to **Same key as Dictate**: tap to start, tap again to finish, or hold and talk.
 
 On a Mac, `Alt` is `Option`. All keys can be changed in Settings.
 

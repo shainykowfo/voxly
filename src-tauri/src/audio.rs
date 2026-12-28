@@ -232,6 +232,169 @@ pub fn trim_silence(samples: &[f32], peak_rms: f32) -> &[f32] {
     &samples[start..end]
 }
 
+const FRAME: usize = 320; // 20 мс при 16 кГц
+
+fn frame_rms(samples: &[f32]) -> Vec<f32> {
+    samples.chunks(FRAME).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len().max(1) as f32).sqrt()).collect()
+}
+
+/// Кадры, где есть речь: порог от фона, одиночные щелчки короче 60 мс не в счёт.
+fn speech_frames(samples: &[f32], peak_rms: f32) -> Vec<bool> {
+    let rms = frame_rms(samples);
+    if rms.is_empty() {
+        return vec![];
+    }
+    let mut sorted = rms.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let noise = sorted[((sorted.len() - 1) as f64 * 0.2) as usize];
+    let thr = (noise * 2.2).max(peak_rms * 0.06).max(0.004).min(peak_rms * 0.12);
+    let mut speech: Vec<bool> = rms.iter().map(|&r| r > thr).collect();
+    let mut i = 0;
+    while i < speech.len() {
+        if speech[i] {
+            let mut j = i;
+            while j < speech.len() && speech[j] {
+                j += 1;
+            }
+            if j - i < 3 {
+                for s in &mut speech[i..j] {
+                    *s = false;
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    speech
+}
+
+/// Сжать внутренние паузы длиннее 900 мс до 500 мс (300 мс после речи + 200 мс перед следующей).
+pub fn squeeze_pauses(samples: &[f32], peak_rms: f32) -> Vec<f32> {
+    if samples.is_empty() {
+        return vec![];
+    }
+    let speech = speech_frames(samples, peak_rms);
+    let speech_frames_count = speech.iter().filter(|&&b| b).count();
+    let speech_len = speech_frames_count * FRAME;
+    if speech_frames_count == 0 || speech_len < 6400 || speech_len * 100 < samples.len() * 15 {
+        return samples.to_vec();
+    }
+    let mut regions: Vec<(usize, usize)> = vec![];
+    let mut i = 0;
+    while i < speech.len() {
+        if speech[i] {
+            let s = i;
+            while i < speech.len() && speech[i] {
+                i += 1;
+            }
+            regions.push((s * FRAME, (i * FRAME).min(samples.len())));
+        } else {
+            i += 1;
+        }
+    }
+    const KEEP_TAIL: usize = 4800;
+    const KEEP_HEAD: usize = 3200;
+    const FADE: usize = 160;
+    const LONG_GAP: usize = 14_400;
+    let mut out = Vec::with_capacity(samples.len());
+    let mut pos = 0;
+    for pair in regions.windows(2) {
+        let gap_start = pair[0].1;
+        let gap_end = pair[1].0;
+        if gap_end <= gap_start || gap_end - gap_start <= LONG_GAP {
+            continue;
+        }
+        let tail_end = (gap_start + KEEP_TAIL).min(gap_end);
+        let head_start = gap_end.saturating_sub(KEEP_HEAD).max(tail_end);
+        out.extend_from_slice(&samples[pos..tail_end]);
+        let f = FADE.min(out.len()).min(gap_end.saturating_sub(head_start));
+        if f > 0 {
+            let base = out.len() - f;
+            for k in 0..f {
+                let t = (k as f32 + 1.0) / (f as f32 + 1.0);
+                out[base + k] = out[base + k] * (1.0 - t) + samples[head_start + k] * t;
+            }
+            pos = head_start + f;
+        } else {
+            pos = head_start;
+        }
+    }
+    out.extend_from_slice(&samples[pos..]);
+    out
+}
+
+/// Участки, где звучит речь, но ни один сегмент Whisper их не покрывает.
+pub fn unheard(samples: &[f32], peak_rms: f32, spans: &[(f32, f32)]) -> Vec<(usize, usize)> {
+    if samples.is_empty() {
+        return vec![];
+    }
+    let speech = speech_frames(samples, peak_rms);
+    let n = speech.len();
+    let mut covered_frames = vec![false; n];
+    let mut covered: Vec<(usize, usize)> = vec![];
+    for &(a, b) in spans {
+        if b <= a {
+            continue;
+        }
+        let s0 = ((a.max(0.0) * 16000.0) as usize).min(samples.len());
+        let e0 = ((b.max(0.0) * 16000.0).ceil() as usize).min(samples.len());
+        if e0 <= s0 {
+            continue;
+        }
+        covered.push((s0, e0));
+        let f0 = (s0 / FRAME).min(n);
+        let f1 = (e0.div_ceil(FRAME)).min(n);
+        for c in &mut covered_frames[f0..f1] {
+            *c = true;
+        }
+    }
+    let mut runs: Vec<(usize, usize, usize)> = vec![]; // start, end, speech samples
+    let mut i = 0;
+    while i < n {
+        if speech[i] && !covered_frames[i] {
+            let s = i;
+            let mut count = 0;
+            while i < n && speech[i] && !covered_frames[i] {
+                count += 1;
+                i += 1;
+            }
+            runs.push((s * FRAME, (i * FRAME).min(samples.len()), count * FRAME));
+        } else {
+            i += 1;
+        }
+    }
+    let mut merged: Vec<(usize, usize, usize)> = vec![];
+    for (s, e, len) in runs {
+        if let Some(last) = merged.last_mut() {
+            if s.saturating_sub(last.1) < 9600 {
+                last.1 = e;
+                last.2 += len;
+                continue;
+            }
+        }
+        merged.push((s, e, len));
+    }
+    merged
+        .into_iter()
+        .filter(|&(_, _, len)| len >= 25_600)
+        .map(|(s, e, _)| {
+            let mut ns = s.saturating_sub(3200);
+            let mut ne = (e + 3200).min(samples.len());
+            for &(a, b) in &covered {
+                if a < s && b > ns {
+                    ns = ns.max(b);
+                }
+                if b > e && a < ne {
+                    ne = ne.min(a);
+                }
+            }
+            (ns, ne.min(samples.len()))
+        })
+        .filter(|&(s, e)| e > s)
+        .collect()
+}
+
 static TEST_IDX: AtomicU32 = AtomicU32::new(0);
 
 /// VOXLY_TEST_WAV="a.wav;b.wav" — вместо микрофона по очереди отдаём эти файлы (автотест всего пути с клавишами).
@@ -301,6 +464,84 @@ mod tests {
         let t = trim_silence(&s, 0.3);
         assert_eq!(t.len(), 8000 + 2 * 4000);
         assert_eq!(trim_silence(&[0.0; 1000], 0.0).len(), 1000);
+    }
+
+    fn tone(ms: usize, amp: f32) -> Vec<f32> {
+        (0..ms * 16).map(|i| if (i / 8) % 2 == 0 { amp } else { -amp }).collect()
+    }
+
+    #[test]
+    fn squeezes_long_pauses() {
+        let mut s = tone(1000, 0.3);
+        s.extend(tone(4000, 0.003));
+        s.extend(tone(1000, 0.3));
+        let p = peak_rms(&s);
+        let out = squeeze_pauses(&s, p);
+        let secs = out.len() as f32 / 16000.0;
+        assert!((2.4..=2.7).contains(&secs), "{secs}");
+        assert_eq!(out[..16000], s[..16000]);
+        assert_eq!(out[out.len() - 16000..], s[s.len() - 16000..]);
+    }
+
+    #[test]
+    fn keeps_short_pause() {
+        let mut s = tone(1000, 0.3);
+        s.extend(tone(700, 0.0));
+        s.extend(tone(1000, 0.3));
+        let out = squeeze_pauses(&s, peak_rms(&s));
+        assert_eq!(out, s);
+    }
+
+    #[test]
+    fn keeps_quiet_speech() {
+        let mut s = tone(1000, 0.02);
+        s.extend(tone(4000, 0.002));
+        s.extend(tone(1000, 0.02));
+        let out = squeeze_pauses(&s, 0.02);
+        assert!(out.len() < s.len());
+        let secs = out.len() as f32 / 16000.0;
+        assert!((2.4..=2.7).contains(&secs), "{secs}");
+        assert!(out[..16000].iter().any(|x| x.abs() > 0.01));
+        assert!(out[out.len() - 16000..].iter().any(|x| x.abs() > 0.01));
+    }
+
+    #[test]
+    fn ignores_click_in_pause() {
+        let mut s = tone(1000, 0.3);
+        s.extend(tone(2000, 0.0));
+        let click_at = s.len() - 16000;
+        for x in &mut s[click_at..click_at + 320] {
+            *x = 0.8;
+        }
+        s.extend(tone(1000, 0.3));
+        let out = squeeze_pauses(&s, peak_rms(&s));
+        let secs = out.len() as f32 / 16000.0;
+        assert!((2.4..=2.7).contains(&secs), "{secs}");
+    }
+
+    #[test]
+    fn empty_and_silence_are_safe() {
+        assert!(squeeze_pauses(&[], 0.0).is_empty());
+        let sil = vec![0.0f32; 32000];
+        assert_eq!(squeeze_pauses(&sil, 0.0).len(), 32000);
+        let noise = tone(2000, 0.001);
+        assert_eq!(squeeze_pauses(&noise, 0.001).len(), 32000);
+    }
+
+    #[test]
+    fn finds_unheard_speech() {
+        let mut s = tone(2000, 0.3);
+        s.extend(tone(1000, 0.001));
+        s.extend(tone(3000, 0.3));
+        s.extend(tone(1000, 0.001));
+        s.extend(tone(2000, 0.3));
+        let p = peak_rms(&s);
+        assert!(unheard(&s, p, &[(0.0, 2.0), (3.0, 6.0), (7.0, 9.0)]).is_empty());
+        let gaps = unheard(&s, p, &[(0.0, 3.0), (6.0, 8.0)]);
+        assert_eq!(gaps.len(), 1);
+        assert!(gaps[0].0 >= 3 * 16000 - 3200 && gaps[0].1 >= 6 * 16000);
+        let silent = vec![0.0f32; 64000];
+        assert!(unheard(&silent, 0.0, &[(0.0, 1.0), (3.0, 4.0)]).is_empty());
     }
 }
 

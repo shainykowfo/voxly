@@ -17,6 +17,14 @@ const MAX_SECS: u64 = 600;
 const MIN_MS: u64 = 300;
 /// Тише — микрофон ничего не слышит.
 const SILENCE: f32 = 0.004;
+/// Одно нажатие: удержание короче — запись без рук, от этого порога — рация.
+const TAP_HOLD_MS: u64 = 400;
+/// Двойной тап: от этого удержания — рация.
+const DOUBLE_HOLD_MS: u64 = 320;
+/// Двойной тап: сколько ждём второе нажатие.
+const DOUBLE_WAIT_MS: u64 = 450;
+/// После отпускания рации пишем ещё немного, чтобы не обрезать последнее слово.
+const TAIL_MS: u64 = 180;
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Phase {
@@ -30,8 +38,17 @@ pub struct Session {
     latched: bool,
     /// Первый короткий тап — ждём второй (двойной тап = без рук).
     tap_pending: bool,
+    /// Хвост после отпускания рации (пишем ещё TAIL_MS перед finish).
+    tail: bool,
+    tail_gen: u64,
+    /// Закреплённая запись: ждём отпускание клавиши-модификатора.
+    stop_on_up: bool,
+    /// За время этого нажатия была другая клавиша (AltGr+Q) — не заканчиваем.
+    other_key: bool,
     fg: winutil::Foreground,
 }
+
+static TAIL_GEN: AtomicU64 = AtomicU64::new(1);
 
 impl Session {
     pub fn latched(&self) -> bool {
@@ -180,7 +197,17 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     }
     log::log(&format!("mic open {} ms, app {}", t.elapsed().as_millis(), fg.exe));
     *phase = Phase::Recording;
-    *core.session.lock().unwrap() = Some(Session { id: SESSION_ID.fetch_add(1, Ordering::Relaxed), pressed: Instant::now(), latched: false, tap_pending: false, fg });
+    *core.session.lock().unwrap() = Some(Session {
+        id: SESSION_ID.fetch_add(1, Ordering::Relaxed),
+        pressed: Instant::now(),
+        latched: false,
+        tap_pending: false,
+        tail: false,
+        tail_gen: 0,
+        stop_on_up: false,
+        other_key: false,
+        fg,
+    });
     drop(phase);
     update_grabs(core);
     overlay(app, core, "rec", "", true);
@@ -193,6 +220,8 @@ fn latch(app: &AppHandle, core: &CoreRef) {
     if let Some(s) = core.session.lock().unwrap().as_mut() {
         s.latched = true;
         s.tap_pending = false;
+        s.tail = false;
+        s.tail_gen = 0;
     }
     update_grabs(core);
     overlay(app, core, "hands", "", false);
@@ -218,7 +247,7 @@ fn cancel(app: &AppHandle, core: &CoreRef) {
 
 fn finish(app: &AppHandle, core: &CoreRef) {
     let Some((Some(rec), Some(sess))) = stop(core) else { return overlay(app, core, "hidden", "", false) };
-    log::log(&format!("finish: {} ms, peak {:.4}", rec.duration_ms, rec.peak_rms));
+    log::log(&format!("finish: {} ms, peak {:.4}, {}", rec.duration_ms, rec.peak_rms, if sess.latched { "hands" } else { "hold" }));
     if rec.duration_ms < MIN_MS {
         return overlay(app, core, "hidden", "", false);
     }
@@ -226,10 +255,13 @@ fn finish(app: &AppHandle, core: &CoreRef) {
         return flash_error(app, core, "Silence. Check the microphone in Settings");
     }
     overlay(app, core, "proc", "", true);
+    let trimmed = audio::trim_silence(&rec.samples, rec.peak_rms);
+    let samples = audio::squeeze_pauses(trimmed, rec.peak_rms);
+    log::log(&format!("audio: {:.1} s, sent {:.1} s", rec.duration_ms as f64 / 1000.0, samples.len() as f64 / 16000.0));
     let job = Job {
         id: chrono::Utc::now().timestamp_millis() as u64,
         turn: core.turn_last.fetch_add(1, Ordering::SeqCst),
-        samples: audio::trim_silence(&rec.samples, rec.peak_rms).to_vec(),
+        samples,
         duration_ms: rec.duration_ms,
         fg: sess.fg,
     };
@@ -280,6 +312,86 @@ fn limit_message(secs: u64) -> String {
     }
 }
 
+/// Дозаписать речь, которую основной запрос пропустил на длинных паузах.
+async fn fill_gaps(core: &CoreRef, samples: &[f32], ms: u64, prompt: &str, lang: &str, mut t: Transcript, model: &'static str) -> Transcript {
+    if ms <= 8000 || t.parts.is_empty() || t.text.trim().is_empty() {
+        return t;
+    }
+    let key = core.key();
+    let now = groq::now_ms();
+    if !core.quota.left(model, now).is_none_or(|(left, _)| left > 20) {
+        return t;
+    }
+    let spans: Vec<(f32, f32)> = t.parts.iter().map(|p| (p.0, p.1)).collect();
+    let mut gaps = audio::unheard(samples, audio::peak_rms(samples), &spans);
+    if gaps.is_empty() {
+        return t;
+    }
+    gaps.sort_by_key(|&(a, b)| std::cmp::Reverse(b.saturating_sub(a)));
+    gaps.truncate(2);
+    let other = if model == groq::V3 { groq::TURBO } else { groq::V3 };
+    let model2 = if core.quota.ready(&[other], 0.0, now).contains(&other) { other } else { model };
+    let jobs: Vec<(usize, usize, Vec<u8>)> = gaps.iter().filter_map(|&(a, b)| {
+        let b = b.min(samples.len());
+        (b > a).then(|| (a, b, flac::encode(&samples[a..b])))
+    }).collect();
+    let mut results: Vec<(usize, usize, Result<Transcript, Fail>)> = vec![];
+    match jobs.len() {
+        0 => {}
+        1 => {
+            let (a, b, flac) = &jobs[0];
+            let r = groq::transcribe(&core.http, &key, flac.clone(), lang, prompt, model2, &core.quota).await;
+            results.push((*a, *b, r));
+        }
+        _ => {
+            let (j0, j1) = (&jobs[0], &jobs[1]);
+            let f0 = groq::transcribe(&core.http, &key, j0.2.clone(), lang, prompt, model2, &core.quota);
+            let f1 = groq::transcribe(&core.http, &key, j1.2.clone(), lang, prompt, model2, &core.quota);
+            let (r0, r1) = tokio::join!(f0, f1);
+            results.push((j0.0, j0.1, r0));
+            results.push((j1.0, j1.1, r1));
+        }
+    }
+    let mut added: Vec<(usize, String)> = vec![];
+    for (a, b, r) in results {
+        let a_s = a as f32 / 16000.0;
+        let b_s = b as f32 / 16000.0;
+        let tr = match r {
+            Ok(x) => x,
+            Err(e) => {
+                log::log(&format!("stt: gap {a_s:.1}-{b_s:.1} s: {}", e.msg));
+                continue;
+            }
+        };
+        let txt = tr.text.trim();
+        if txt.is_empty() || tr.looped || text::is_hallucination(txt) || text::echoes_prompt(txt, prompt) {
+            continue;
+        }
+        let norm = text::normalize_phrase(txt);
+        if norm.is_empty() {
+            continue;
+        }
+        let prev = t.parts.iter().filter(|p| p.1 <= a_s + 0.05).max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal));
+        let next = t.parts.iter().filter(|p| p.0 >= b_s - 0.05).min_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+        let repeat = [prev, next].into_iter().flatten().any(|p| text::normalize_phrase(&p.2).contains(&norm));
+        if repeat {
+            continue;
+        }
+        log::log(&format!("stt: gap {a_s:.1}-{b_s:.1} s, added {} words", text::count_words(txt)));
+        added.push((a, txt.to_string()));
+    }
+    if added.is_empty() {
+        return t;
+    }
+    let mut pieces: Vec<(f32, String)> = t.parts.iter().map(|p| (p.0, p.2.clone())).collect();
+    for (a, txt) in added {
+        pieces.push((a as f32 / 16000.0, txt));
+    }
+    pieces.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+    t.text = pieces.iter().map(|p| p.1.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    t
+}
+
 /// Whisper: свободная модель, повтор при сбое сети, поправка языка.
 async fn recognize(core: &CoreRef, key: &str, samples: &[f32], ms: u64, s: &Settings) -> Result<Transcript, Fail> {
     let sound = flac::encode(samples);
@@ -305,14 +417,19 @@ async fn recognize(core: &CoreRef, key: &str, samples: &[f32], ms: u64, s: &Sett
                 looped = Some(t);
             }
             Ok(t) => {
-                if let Some(fix) = Some(&t).filter(|_| lang.is_empty()).and_then(|t| groq::nearest_allowed(&t.lang, &t.text, &s.languages)) {
+                if let Some(fix) = lang.is_empty().then_some(&t).and_then(|t| groq::nearest_allowed(&t.lang, &t.text, &s.languages)) {
                     log::log(&format!("stt: heard {}, trying {fix}", t.lang));
                     if let Ok(t2) = ask(fix.clone(), model).await {
-                        return Ok(Transcript { lang: fix, ..t2 });
+                        let t2 = Transcript { lang: fix.clone(), ..t2 };
+                        let echo = text::echoes_prompt(&t2.text, &prompt);
+                        let t2 = if echo { Transcript { text: String::new(), ..t2 } } else { t2 };
+                        return Ok(fill_gaps(core, samples, ms, &prompt, &fix, t2, model).await);
                     }
                 }
                 let echo = text::echoes_prompt(&t.text, &prompt);
-                return Ok(if echo { Transcript { text: String::new(), ..t } } else { t });
+                let t = if echo { Transcript { text: String::new(), ..t } } else { t };
+                let heard_lang = if t.lang.is_empty() { lang.clone() } else { t.lang.clone() };
+                return Ok(fill_gaps(core, samples, ms, &prompt, &heard_lang, t, model).await);
             }
             Err(e) => {
                 log::log(&format!("stt: {model}: {}", e.msg));
@@ -383,8 +500,10 @@ async fn rewrite(core: CoreRef, key: String, raw: String, system: String, langs:
 /// Сырая расшифровка → готовый текст.
 pub async fn refine(core: &CoreRef, key: &str, s: &Settings, raw: &str, style: &Style) -> (String, Shape) {
     let raw = compose::fix_foreign(raw, &s.languages);
+    let raw = text::apply_replacements(&raw, &s.replacements());
+    let raw = text::fix_terms(&raw, &s.terms());
     if !style.polish {
-        return (text::apply_replacements(&compose::plain_marks(&raw), &s.replacements()), Shape::Plain);
+        return (compose::plain_marks(&raw), Shape::Plain);
     }
     let shape = if s.letters { compose::shape(&raw, &style.id) } else { Shape::Plain };
     let left: u32 = groq::WRITERS.iter().map(|m| core.quota.left(m, groq::now_ms()).map(|(l, _)| l).unwrap_or(100)).sum();
@@ -566,29 +685,91 @@ pub async fn paste_ready(app: &AppHandle, core: &CoreRef, text: &str) {
 fn arm_double_tap(app: &AppHandle, core: &CoreRef, sid: u64) {
     let (app, core) = (app.clone(), core.clone());
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(330));
+        std::thread::sleep(Duration::from_millis(DOUBLE_WAIT_MS));
         if core.session.lock().unwrap().as_ref().is_some_and(|s| s.id == sid && s.tap_pending) {
             cancel(&app, &core);
         }
     });
 }
 
+/// Закреплённая запись: обычная клавиша (F8) заканчивает её сразу по нажатию;
+/// клавиша-модификатор (RAlt) — по отпусканию, если во время нажатия не было другой клавиши
+/// (AltGr+Q = @ на немецкой раскладке — это символ, а не стоп).
+fn latched_stops(on_down: bool, modifier_key: bool, other_key: bool) -> bool {
+    if on_down {
+        !modifier_key
+    } else {
+        !other_key
+    }
+}
+
+/// Хвост после отпускания рации: пишем ещё TAIL_MS и только потом finish,
+/// не блокируя поток хука. Esc отменяет запись, новое нажатие отменяет хвост.
+fn schedule_tail(app: &AppHandle, core: &CoreRef, sid: u64) {
+    let gen = TAIL_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    {
+        let mut g = core.session.lock().unwrap();
+        match g.as_mut() {
+            Some(s) if s.id == sid && !s.latched => {
+                s.tail = true;
+                s.tail_gen = gen;
+            }
+            _ => return,
+        }
+    }
+    let (app, core) = (app.clone(), core.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(TAIL_MS));
+        let fire = {
+            let mut g = core.session.lock().unwrap();
+            match g.as_mut() {
+                Some(s) if s.id == sid && s.tail && s.tail_gen == gen => {
+                    s.tail = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if fire {
+            finish(&app, &core);
+        }
+    });
+}
+
 fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
+    // новое нажатие во время хвоста: отложенный finish отменяем, запись продолжается
+    if matches!(ev, HotEvent::Down(_)) {
+        if let Some(s) = core.session.lock().unwrap().as_mut() {
+            if s.tail {
+                s.tail = false;
+                s.tail_gen = 0;
+            }
+        }
+    }
     // идёт запись: (номер, без рук, ждём второй тап, сколько держат)
     let live = core.session.lock().unwrap().as_ref().map(|s| (s.id, s.latched, s.tap_pending, s.pressed.elapsed().as_millis()));
-    let double = core.settings.lock().unwrap().toggle_trigger == "double";
+    let tap_once = core.s().tap_once();
+    let modifier_key = hook::parse(&core.s().hotkeys.dictate).is_some_and(|b| b.trigger.is_none());
     match ev {
         HotEvent::Down(Action::Dictate) => match live {
             None => begin(app, core),
             Some((_, _, true, _)) => latch(app, core), // второй тап — без рук
-            Some((_, true, ..)) => finish(app, core),
+            Some((_, true, ..)) => {
+                if latched_stops(true, modifier_key, false) {
+                    finish(app, core);
+                } else if let Some(s) = core.session.lock().unwrap().as_mut() {
+                    s.stop_on_up = true;
+                    s.other_key = false;
+                }
+            }
             _ => {}
         },
-        HotEvent::Up(Action::Dictate) => {
-            if let Some((id, false, false, held)) = live {
-                if held >= if double { 320 } else { 600 } {
-                    finish(app, core); // рация
-                } else if double {
+        HotEvent::Up(Action::Dictate) => match live {
+            Some((id, false, false, held)) => {
+                let push_to_talk = held >= if tap_once { TAP_HOLD_MS as u128 } else { DOUBLE_HOLD_MS as u128 };
+                if push_to_talk {
+                    schedule_tail(app, core, id); // рация: дописываем хвост
+                } else if !tap_once {
                     if let Some(s) = core.session.lock().unwrap().as_mut() {
                         s.tap_pending = true;
                     }
@@ -597,7 +778,25 @@ fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
                     latch(app, core); // короткий тап — слушаю без рук
                 }
             }
-        }
+            Some((_, true, ..)) => {
+                let stop = {
+                    let mut g = core.session.lock().unwrap();
+                    match g.as_mut() {
+                        Some(s) if s.latched && s.stop_on_up => {
+                            let other = s.other_key;
+                            s.stop_on_up = false;
+                            s.other_key = false;
+                            latched_stops(false, modifier_key, other)
+                        }
+                        _ => false,
+                    }
+                };
+                if stop {
+                    finish(app, core);
+                }
+            }
+            _ => {}
+        },
         HotEvent::Down(Action::HandsFree) => match live {
             None => {
                 begin(app, core);
@@ -609,8 +808,14 @@ fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
             Some(_) => latch(app, core),
         },
         HotEvent::OtherKey => {
-            // AltGr+клавиша — набор символа, а не диктовка
-            if matches!(live, Some((_, false, ..))) {
+            let latched = core.session.lock().unwrap().as_ref().is_some_and(|s| s.latched);
+            if latched {
+                // AltGr+клавиша в закреплённой записи: это символ, не конец записи
+                if let Some(s) = core.session.lock().unwrap().as_mut() {
+                    s.other_key = true;
+                }
+            } else if matches!(live, Some((_, false, ..))) {
+                // AltGr+клавиша в рации — набор символа, а не диктовка
                 cancel(app, core);
             }
         }
@@ -620,6 +825,9 @@ fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
             // одиночную букву не сохраняем: она срабатывала бы при каждом наборе текста
             let name = if name == "Esc" || name.is_empty() || hook::safe_combo(&name) { name } else { format!("!unsafe:{name}") };
             let _ = app.emit("hotkey-captured", name);
+        }
+        HotEvent::Progress(name) => {
+            let _ = app.emit("hotkey-progress", name);
         }
         HotEvent::Snippet(n, snippet) => {
             std::thread::spawn(move || {
@@ -657,7 +865,13 @@ pub fn run_controller(app: AppHandle, core: CoreRef, rx: std::sync::mpsc::Receiv
 /// Применить настройки: клавиши и сниппеты.
 pub fn apply_settings(core: &Core) {
     let s = core.s();
-    hook::set_bindings(vec![(Action::Dictate, s.hotkeys.dictate.clone()), (Action::HandsFree, s.hotkeys.handsfree.clone()), (Action::PasteLast, s.hotkeys.paste_last.clone())]);
+    let mut binds = vec![(Action::Dictate, s.hotkeys.dictate.clone())];
+    // та же клавиша, что и диктовка: Hands-free разбирает сама диктовка по тапу/удержанию
+    if !s.same_key() {
+        binds.push((Action::HandsFree, s.hotkeys.handsfree.clone()));
+    }
+    binds.push((Action::PasteLast, s.hotkeys.paste_last.clone()));
+    hook::set_bindings(binds);
     hook::set_expansions(&s.snippets);
     hook::MARKER.store(hook::marker_vk(&s.snippet_marker), Ordering::Relaxed);
 }
@@ -665,6 +879,18 @@ pub fn apply_settings(core: &Core) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latched_record_and_altgr() {
+        // обычная клавиша (F8) заканчивает закреплённую запись сразу на нажатии
+        assert!(latched_stops(true, false, false));
+        // клавиша-модификатор (RAlt) — только на отпускании
+        assert!(!latched_stops(true, true, false));
+        // отпустили без другой клавиши — конец записи
+        assert!(latched_stops(false, true, false));
+        // за время нажатия был AltGr+Q (OtherKey) — запись продолжается
+        assert!(!latched_stops(false, true, true));
+    }
 
     #[test]
     fn long_text_is_split_by_sentences() {
@@ -692,6 +918,9 @@ mod tests {
             let t0 = Instant::now();
             let raw = if what.ends_with(".wav") {
                 let samples = audio::read_wav(what).unwrap();
+                let peak = audio::peak_rms(&samples);
+                // VOXLY_RAW=1 — без сжатия пауз, для сравнения
+                let samples = if std::env::var("VOXLY_RAW").is_ok() { samples } else { audio::squeeze_pauses(audio::trim_silence(&samples, peak), peak) };
                 let ms = samples.len() as u64 / 16;
                 match recognize(&core, &key, &samples, ms, &s).await {
                     Ok(t) => t.text,

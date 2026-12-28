@@ -24,6 +24,10 @@ const fail = (e) => toast(String(e), null, null, 5000);
 const ALT = MAC ? "Option" : "Alt", WIN = MAC ? "Command" : "Win";
 const KEYS = { RAlt: "Right " + ALT, LAlt: "Left " + ALT, RCtrl: "Right Ctrl", LCtrl: "Left Ctrl", LWin: WIN, RWin: WIN, LShift: "Shift", RShift: "Right Shift" };
 const keyLabel = (k) => (k || "").split("+").filter(Boolean).map((p) => `<kbd>${esc(KEYS[p] || p)}</kbd>`).join(" ");
+const normKey = (k) => String(k || "").toLowerCase().replace(/\s+/g, "");
+const sameKey = (h) => !!normKey(h.handsfree) && normKey(h.handsfree) === normKey(h.dictate);
+const tapOnce = () => sameKey(S.settings.hotkeys) || S.settings.toggle_trigger === "single";
+const tapWord = () => (tapOnce() ? "Tap" : "Double-tap");
 const n0 = (n) => Math.round(n).toLocaleString("en-US");
 const plural = (n, w) => `${n0(n)} ${w}${n === 1 ? "" : "s"}`;
 const saved = (m) => (m < 60 ? plural(Math.round(m), "minute") : `${(m / 60).toFixed(m < 600 ? 1 : 0)} hours`);
@@ -75,6 +79,7 @@ function chrome() {
   $$("#nav .nav").forEach((b) => (b.onclick = () => { go(b.dataset.p); $(`#nav [data-p="${b.dataset.p}"]`).focus(); }));
 }
 function go(p, sub) {
+  if (capturing) stopCapturing();
   stopMic();
   page = VIEWS[p] ? p : "home";
   if (sub) tab[page] = sub;
@@ -201,7 +206,7 @@ async function viewHome() {
   const wave = h.day.map((d) => `<button data-id="${d.id}" title="${hhmm(d.ts)}, ${plural(d.words, "word")}" aria-label="${hhmm(d.ts)}, ${plural(d.words, "word")}"><i style="height:${Math.round(6 + 54 * Math.sqrt(d.words / max))}px"></i></button>`).join("");
   show(`${note ? note.html : ""}
     <section class="talk"><div class="top"><div><h1>Hold ${keyLabel(k.dictate)} and speak</h1>
-        <p>${S.settings.toggle_trigger === "double" ? "Double-tap" : "Tap"} to keep listening with your hands free. Esc cancels.</p></div>
+        <p>${tapWord()} to keep listening with your hands free. Esc cancels.</p></div>
         <div class="today num"><b>${n0(h.today)}</b><span>${h.today === 1 ? "word" : "words"} today</span></div></div>
       <div class="wave" role="group" aria-label="Today's dictations">${wave}<span class="rest"></span></div></section>
     <section class="block"><header><h2>Recent</h2>${h.recent.length ? `<button class="link" id="all">All history ${icon("chevron-right", 15)}</button>` : ""}</header>
@@ -389,7 +394,7 @@ const TABS = [["voice", "Voice"], ["keys", "Shortcuts"], ["app", "App"], ["groq"
 function viewSettings() {
   const t = (tab.settings ||= "voice");
   show(`${head("Settings", "")}${seg("st", t, TABS, "tabs")}<div id="sb"></div>`);
-  bindSeg("st", (v) => { stopMic(); tab.settings = v; viewSettings(); });
+  bindSeg("st", (v) => { if (capturing) stopCapturing(); stopMic(); tab.settings = v; viewSettings(); });
   ({ voice, keys, app: appTab, groq: groqTab, data })[t]();
 }
 const opts = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
@@ -418,35 +423,212 @@ function voice() {
   $("#lock").onchange = (e) => save((s) => (s.language_lock = e.target.value));
   $("#stt").onchange = (e) => save((s) => (s.stt_model = e.target.value));
 }
-let capturing = null;
+const HK_PRESETS = [["RAlt", "Right Alt"], ["RCtrl", "Right Ctrl"], ["LCtrl+LWin", "Left Ctrl + Left Win"], ["RAlt+Space", "Right Alt + Space"], ["F8", "F8"], ["F9", "F9"], ["Pause", "Pause"]];
+const MOD_ORDER = ["LCtrl", "RCtrl", "Ctrl", "LAlt", "RAlt", "Alt", "LShift", "RShift", "Shift", "LWin", "RWin"];
+const CODE_NAMES = {
+  AltRight: "RAlt", AltLeft: "LAlt", ControlRight: "RCtrl", ControlLeft: "LCtrl", ShiftRight: "RShift", ShiftLeft: "LShift", MetaRight: "RWin", MetaLeft: "LWin",
+  Space: "Space", Enter: "Enter", NumpadEnter: "Enter", Tab: "Tab", Escape: "Esc", Backspace: "Backspace", Insert: "Insert", Delete: "Delete", Home: "Home", End: "End",
+  PageUp: "PageUp", PageDown: "PageDown", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", CapsLock: "CapsLock", Pause: "Pause",
+  ScrollLock: "ScrollLock", PrintScreen: "PrintScreen", ContextMenu: "Menu", Semicolon: ";", Equal: "=", Comma: ",", Minus: "-", Period: ".", Slash: "/",
+  Backquote: "`", BracketLeft: "[", Backslash: "\\", BracketRight: "]", Quote: "'",
+};
+const menuKeys = (k) => k.split("+").map((p) => `<kbd>${esc(KEYS[p] || p)}</kbd>`).join(" + ");
+const codeName = (code) => {
+  if (CODE_NAMES[code]) return CODE_NAMES[code];
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  if (/^Numpad[0-9]$/.test(code)) return "Num" + code.slice(6);
+  return null;
+};
+const comboOf = (names) => {
+  const mods = MOD_ORDER.filter((m) => names.includes(m));
+  const trigger = names.find((n) => !MOD_ORDER.includes(n));
+  return [...mods, ...(trigger ? [trigger] : [])].join("+");
+};
+let capturing = null, capKeys = [], capDown = new Set();
+
+function hkError(k, msg) {
+  const e = $(`#hkerr-${k}`);
+  if (e) e.textContent = msg || "";
+}
+function resetCaptureButtons() {
+  $$("[data-hk]").forEach((b) => {
+    const k = b.dataset.hk;
+    b.classList.remove("wait");
+    b.innerHTML = S.settings.hotkeys[k] ? keyLabel(S.settings.hotkeys[k]) : `<span class="faint">Not set</span>`;
+  });
+}
+function showCaptureProgress(name) {
+  if (!capturing) return;
+  const b = $(`[data-hk="${capturing}"]`);
+  if (b) b.innerHTML = name ? `${keyLabel(name)}<span class="faint"> + …</span>` : "Press keys…";
+}
+function stopCapturing() {
+  if (!capturing) return null;
+  const k = capturing;
+  capturing = null; capKeys = []; capDown.clear();
+  api("capture_cancel").catch(() => {});
+  resetCaptureButtons();
+  return k;
+}
+function startCapture(k) {
+  if (capturing === k) return stopCapturing();
+  if (capturing) api("capture_cancel").catch(() => {});
+  closeMenus();
+  capturing = k; capKeys = []; capDown.clear();
+  resetCaptureButtons();
+  hkError(k, "");
+  const b = $(`[data-hk="${k}"]`);
+  if (b) { b.classList.add("wait"); b.textContent = "Press keys…"; }
+  api("capture_start").catch((e) => { stopCapturing(); fail(e); });
+}
+function closeMenus(except) {
+  $$(".hk-menu").forEach((m) => {
+    if (m.id === `hkmenu-${except}`) return;
+    m.hidden = true;
+    $(`[data-menu="${m.id.slice("hkmenu-".length)}"]`)?.setAttribute("aria-expanded", "false");
+  });
+}
+function menuItems(k, st) {
+  const paste = normKey(st.hotkeys.paste_last);
+  const item = (v) => {
+    const off = !!paste && normKey(v) === paste;
+    return `<button class="menu-item" role="menuitem" data-v="${esc(v)}" ${off ? 'disabled aria-disabled="true"' : ""}>${menuKeys(v)}</button>`;
+  };
+  if (k !== "handsfree") return HK_PRESETS.map(([v]) => item(v)).join("");
+  const off = !st.hotkeys.dictate.trim() || (!!paste && normKey(st.hotkeys.dictate) === paste);
+  return `<button class="menu-item" role="menuitem" data-same="1" ${off ? 'disabled aria-disabled="true"' : ""}>Same key as Dictate</button>` + HK_PRESETS.map(([v]) => item(v)).join("");
+}
+function openMenu(k, dir = 1) {
+  const b = $(`[data-menu="${k}"]`), m = $(`#hkmenu-${k}`);
+  if (!b || !m) return;
+  closeMenus(k);
+  m.hidden = false;
+  b.setAttribute("aria-expanded", "true");
+  const items = $$(".menu-item:not([disabled])", m);
+  (dir > 0 ? items[0] : items[items.length - 1])?.focus();
+}
+function bindMenu(b) {
+  const k = b.dataset.menu, m = $(`#hkmenu-${k}`);
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (capturing) stopCapturing();
+    if (m.hidden) openMenu(k); else { closeMenus(); b.focus(); }
+  };
+  b.onkeydown = (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (capturing) stopCapturing();
+      openMenu(k, e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Escape" && !m.hidden) {
+      e.preventDefault(); e.stopPropagation(); closeMenus(); b.focus();
+    }
+  };
+  m.onclick = (e) => {
+    const it = e.target.closest(".menu-item");
+    if (!it || it.disabled) return;
+    const v = it.dataset.same ? S.settings.hotkeys.dictate : it.dataset.v;
+    closeMenus();
+    setKey(k, v);
+  };
+  m.onkeydown = (e) => {
+    const items = $$(".menu-item:not([disabled])", m);
+    const i = items.indexOf(document.activeElement);
+    const go = (n) => { e.preventDefault(); items[(n + items.length) % items.length]?.focus(); };
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenus(); b.focus(); }
+    else if (e.key === "ArrowDown") go(i + 1);
+    else if (e.key === "ArrowUp") go(i - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(items.length - 1);
+    else if (e.key === "Tab") closeMenus();
+  };
+}
 function keys() {
-  const st = S.settings;
-  $("#sb").innerHTML = `<div class="list">${HOTKEYS.map(([k, t, d, clear]) => set(t, d, `<button class="btn capture" data-hk="${k}" aria-label="Change shortcut: ${t}">${st.hotkeys[k] ? keyLabel(st.hotkeys[k]) : `<span class="faint">Not set</span>`}</button>${clear ? `<button class="icon-btn" data-clr="${k}" title="Remove shortcut" aria-label="Remove shortcut: ${t}" ${st.hotkeys[k] ? "" : `style="visibility:hidden"`}>${icon("x", 15)}</button>` : `<span style="width:32px"></span>`}`)).join("")}
-      ${set("Hands-free with the dictate key", "A short press keeps Voxly listening until you press again.", seg("trig", st.toggle_trigger, [["double", "Double tap"], ["single", "Single tap"]]))}
+  const st = S.settings, same = sameKey(st.hotkeys);
+  const desc = {
+    dictate: "Hold and speak, release to paste.",
+    handsfree: same ? "Same key as Dictate: tap to start, tap again to finish, hold to talk." : "Press once to start and once to finish.",
+    paste_last: "Pastes the last dictation again.",
+  };
+  const row = ([k, t, , clear]) => {
+    const val = st.hotkeys[k];
+    return `<div class="hk-row"><div class="set"><div><div class="t">${t}</div><div class="d">${esc(desc[k])}</div></div>
+      <div class="ctl"><div class="hk-pick">
+        <button class="btn capture" data-hk="${k}" aria-label="Change shortcut: ${t}">${val ? keyLabel(val) : `<span class="faint">Not set</span>`}</button>
+        <button class="icon-btn hk-more" data-menu="${k}" title="Choose a shortcut" aria-label="Choose a shortcut: ${t}" aria-haspopup="menu" aria-expanded="false" aria-controls="hkmenu-${k}">${icon("chevron-right", 15)}</button>
+        <div class="hk-menu" id="hkmenu-${k}" role="menu" aria-label="${t} shortcut" hidden>${menuItems(k, st)}</div>
+      </div>${clear ? `<button class="icon-btn" data-clr="${k}" title="Remove shortcut" aria-label="Remove shortcut: ${t}" ${val ? "" : `style="visibility:hidden"`}>${icon("x", 15)}</button>` : `<span style="width:32px"></span>`}</div></div>
+      <div class="err-text hk-err" id="hkerr-${k}" role="alert"></div></div>`;
+  };
+  $("#sb").innerHTML = `<div class="list">${HOTKEYS.map(row).join("")}
+      ${same ? "" : set("Hands-free with the dictate key", "A short press keeps Voxly listening until you press again.", seg("trig", st.toggle_trigger, [["double", "Double tap"], ["single", "Single tap"]]))}
       ${set("Enter finishes hands-free", "Enter stops listening and pastes the text.", sw("enter", st.enter_stops, "Enter finishes hands-free"))}</div>
-    <div class="err-text" id="kerr" role="alert"></div><p class="keys">Click a shortcut and press the new keys. Esc keeps the old one.</p>`;
-  $$("[data-hk]").forEach((b) => (b.onclick = () => { if (capturing) return; capturing = b.dataset.hk; b.classList.add("wait"); b.textContent = "Press keys…"; $("#kerr").textContent = ""; api("capture_start"); }));
+    <p class="keys">Click a shortcut and press the new keys. Esc keeps the old one.</p>`;
+  $$("[data-hk]").forEach((b) => (b.onclick = () => startCapture(b.dataset.hk)));
   $$("[data-clr]").forEach((b) => (b.onclick = () => setKey(b.dataset.clr, "")));
-  bindSeg("trig", (v) => save((s) => (s.toggle_trigger = v)));
+  $$("[data-menu]").forEach((b) => bindMenu(b));
+  if (!same) bindSeg("trig", (v) => save((s) => (s.toggle_trigger = v)));
   flag("enter", "enter_stops");
 }
 async function setKey(k, v) {
+  capturing = null; capKeys = []; capDown.clear();
   const next = structuredClone(S.settings);
   next.hotkeys[k] = v;
   let err = "";
   try { S = await api("settings_set", { settings: next }); } catch (e) { err = String(e); }
   if (page !== "settings" || tab.settings !== "keys") return;
   keys();
-  $("#kerr").textContent = err;
-  $(`[data-hk="${k}"]`).focus();
+  hkError(k, err);
+  if (!err) toast("Shortcut saved");
+  $(`[data-hk="${k}"]`)?.focus();
 }
+on("hotkey-progress", (name) => { if (capturing) showCaptureProgress(name); });
 on("hotkey-captured", (name) => {
-  const k = capturing; capturing = null;
+  const k = capturing;
   if (!k) return;
-  if (!name || name === "Esc") return setKey(k, S.settings.hotkeys[k]);
-  if (name.startsWith("!unsafe:")) { keys(); return ($("#kerr").textContent = `“${name.slice(8)}” alone would fire while you type. Hold Ctrl, ${ALT} or Shift with it.`); }
+  capturing = null; capKeys = []; capDown.clear();
+  resetCaptureButtons();
+  if (!name || name === "Esc") return $(`[data-hk="${k}"]`)?.focus();
+  if (name.startsWith("!unsafe:")) {
+    hkError(k, `“${name.slice(8)}” alone would fire while you type. Hold Ctrl, ${ALT} or Shift with it.`);
+    return $(`[data-hk="${k}"]`)?.focus();
+  }
   setKey(k, name);
 });
+// запасной путь ввода: обычные keydown/keyup окна, если хук клавишу не поймал (и в браузере)
+document.addEventListener("keydown", (e) => {
+  if (!capturing) return;
+  if (e.code === "Escape" || e.key === "Escape") {
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    stopCapturing();
+    return;
+  }
+  if (e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+  const name = codeName(e.code);
+  if (!name) return;
+  e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+  // правый Alt на немецкой и русской раскладке Windows присылает ещё и левый Ctrl
+  if (e.code === "AltRight" && !MAC && capDown.delete("ControlLeft")) capKeys = capKeys.filter((x) => x !== "LCtrl");
+  capDown.add(e.code);
+  if (!capKeys.includes(name)) capKeys.push(name);
+  showCaptureProgress(comboOf(capKeys));
+}, true);
+document.addEventListener("keyup", (e) => {
+  if (!capturing || e.code === "Escape" || !capDown.has(e.code)) return;
+  e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+  capDown.delete(e.code);
+  if (capDown.size) return;
+  const combo = comboOf(capKeys), k = capturing;
+  stopCapturing();
+  if (combo) setKey(k, combo);
+}, true);
+document.addEventListener("pointerdown", (e) => {
+  if (capturing && !e.target.closest("[data-hk]")) stopCapturing();
+  if (!e.target.closest(".hk-menu") && !e.target.closest("[data-menu]")) closeMenus();
+}, true);
+window.addEventListener("blur", () => { if (capturing) stopCapturing(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && capturing) stopCapturing(); });
 function appTab() {
   const st = S.settings;
   $("#sb").innerHTML = `<div class="list">
@@ -587,7 +769,7 @@ function onboarding(n = 0) {
     `<h2 id="mt">Microphone and languages</h2><p>Say something. The bar should move.</p><div class="meter" style="margin-top:14px"><i id="olvl"></i></div>
      <select class="input" id="omic" aria-label="Microphone">${opts([["", "System default microphone"], ...S.mics.map((m) => [m, m])], S.settings.microphone)}</select><p style="margin-top:18px">Which languages do you speak?</p>${langChips("olangs")}`,
     `<h2 id="mt">Say your first sentence</h2><p>Click into the box, hold ${keyLabel(h.dictate)}, speak and release.</p><textarea class="input" id="otry" rows="4" aria-label="Try dictation here"></textarea><div class="ok-text" id="ook" role="status"></div>
-     <p style="margin-top:14px">It works the same in every app. ${S.settings.toggle_trigger === "double" ? "Double-tap" : "Tap"} the key to speak with your hands free. Voxly stays in the ${MAC ? "menu bar" : "tray"} when you close this window.</p>`,
+     <p style="margin-top:14px">It works the same in every app. ${tapWord()} the key to speak with your hands free. Voxly stays in the ${MAC ? "menu bar" : "tray"} when you close this window.</p>`,
   ];
   dialog(`<div class="steps">Step ${n + 1} of 3</div>${bodies[n]}<div class="foot">${n ? `<button class="btn far" id="oback">Back</button>` : ""}<button class="btn primary" id="onext">${n === 2 ? "Start using Voxly" : "Continue"}</button></div>`);
   if (n) $("#oback").onclick = () => onboarding(n - 1);

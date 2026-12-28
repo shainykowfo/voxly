@@ -26,6 +26,475 @@ pub fn is_hallucination(raw: &str) -> bool {
     is_subtitle(raw) || ["thank you", "you", "bye", "vielen dank", "danke", "спасибо"].contains(&normalize_phrase(raw).as_str())
 }
 
+fn norm_words(s: &str) -> String {
+    let mut out = String::new();
+    let mut space = true;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+            space = false;
+        } else if !space {
+            out.push(' ');
+            space = true;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+struct Sent {
+    lead: String,
+    text: String,
+    trail: String,
+    norm: String,
+}
+
+fn split_sentences(text: &str) -> Vec<Sent> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out: Vec<Sent> = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        // предложение начинается с первого непробельного символа
+        let mut j = i;
+        while j < chars.len() && chars[j].1.is_whitespace() {
+            j += 1;
+        }
+        if j >= chars.len() {
+            break;
+        }
+        let body_start = chars[j].0;
+        let mut k = j;
+        while k < chars.len() {
+            let c = chars[k].1;
+            k += 1;
+            if matches!(c, '.' | '!' | '?' | '…') {
+                if c == '.' && k < chars.len() && chars[k].1.is_alphanumeric() {
+                    continue; // точка внутри слова: Amara.org, deepseek.js
+                }
+                if c == '.' {
+                    // «А. Кулакова»: одиночная заглавная буква с точкой — не конец предложения
+                    let mut q = k as isize - 2;
+                    while q >= 0 && chars[q as usize].1.is_whitespace() {
+                        q -= 1;
+                    }
+                    let last = q;
+                    while q >= 0 && chars[q as usize].1.is_alphabetic() {
+                        q -= 1;
+                    }
+                    let first = q + 1;
+                    if last == first && chars[first as usize].1.is_uppercase() && (first == 0 || chars[first as usize - 1].1.is_whitespace() || chars[first as usize - 1].1 == '(') {
+                        continue;
+                    }
+                }
+                while k < chars.len() && matches!(chars[k].1, '.' | '!' | '?' | '…' | '"' | '»' | '”' | '\'' | '’') {
+                    k += 1;
+                }
+                break;
+            }
+        }
+        let body_end = if k < chars.len() { chars[k].0 } else { text.len() };
+        let mut m = k;
+        while m < chars.len() && chars[m].1.is_whitespace() {
+            m += 1;
+        }
+        let trail_end = if m < chars.len() { chars[m].0 } else { text.len() };
+        let lead = if i == 0 { text[..body_start].to_string() } else { String::new() };
+        out.push(Sent {
+            lead,
+            text: text[body_start..body_end].to_string(),
+            trail: text[body_end..trail_end].to_string(),
+            norm: norm_words(&text[body_start..body_end]),
+        });
+        i = m;
+    }
+    out
+}
+
+fn subtitle_sentence(n: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "субтитры сделал",
+        "субтитры делал",
+        "субтитры создавал",
+        "субтитры подготов",
+        "субтитры и перевод",
+        "субтитры предоставил",
+        "редактор субтитров",
+        "корректор субтитров",
+        "untertitel der amara",
+        "untertitel im auftrag",
+        "untertitelung",
+        "untertitel von",
+        "subtitles by",
+        "transcribed by",
+    ];
+    if PREFIXES.iter().any(|p| n.starts_with(p)) {
+        return true;
+    }
+    if n.contains("dimatorzok") || n.contains("amara org") || n.contains("amaraorg") {
+        return true;
+    }
+    (n.contains("а кулакова") || n.contains("а семкин")) && (n.contains("субтитр") || n.contains("корректор"))
+}
+
+fn generic_sentence(n: &str) -> bool {
+    const GENERIC: &[&str] = &["продолжение следует", "спасибо за просмотр", "thanks for watching", "thank you for watching", "подписывайтесь на канал"];
+    GENERIC.contains(&n)
+}
+
+fn clean_dropped(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = false;
+    for c in s.chars() {
+        if c == ' ' || c == '\t' {
+            if !prev_space {
+                out.push(' ');
+            }
+            prev_space = true;
+        } else {
+            out.push(c);
+            prev_space = false;
+        }
+    }
+    let mut res = String::with_capacity(out.len());
+    let mut it = out.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == ' ' && matches!(it.peek(), Some(',' | '.' | '!' | '?' | ';' | ':' | '…')) {
+            continue;
+        }
+        res.push(c);
+    }
+    // висящая запятая в конце строки
+    let mut lines: Vec<String> = res.lines().map(|l| l.trim_end().trim_end_matches(',').to_string()).collect();
+    while lines.first().is_some_and(|l| l.trim().is_empty()) || lines.last().is_some_and(|l| l.trim().is_empty()) {
+        if lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        } else {
+            lines.pop();
+        }
+    }
+    lines.join("\n").trim().to_string()
+}
+
+/// Убрать выдуманные Whisper титры и подписи, в том числе внутри текста.
+pub fn drop_subtitles(text: &str) -> String {
+    if text.trim().is_empty() {
+        return text.to_string();
+    }
+    let sents = split_sentences(text);
+    if sents.is_empty() {
+        return text.to_string();
+    }
+    let n = sents.len();
+    let mut drop: Vec<bool> = sents.iter().map(|s| subtitle_sentence(&s.norm)).collect();
+    if generic_sentence(&sents[n - 1].norm) {
+        drop[n - 1] = true;
+    }
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            if !drop[i] && generic_sentence(&sents[i].norm) && ((i > 0 && drop[i - 1]) || (i + 1 < n && drop[i + 1])) {
+                drop[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if !drop.iter().any(|&d| d) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, s) in sents.iter().enumerate() {
+        if !drop[i] {
+            out.push_str(&s.lead);
+            out.push_str(&s.text);
+            out.push_str(&s.trail);
+        }
+    }
+    clean_dropped(&out)
+}
+
+/// Частые слова, которые звучат как имена из словаря и не должны правиться нечётко.
+const COMMON: &[&str] = &[
+    "поток", "курсор", "группа", "грок", "клоуд", "код", "открой", "глубокий", "поиск", "проект", "текст", "файл", "слово", "время", "место", "вопрос", "ответ", "работа", "сервер",
+    "клиент", "браузер", "папка", "окно", "стол", "доска", "заметка", "нация", "станция", "опция", "функция", "версия", "модель", "пост", "курс", "план", "счет", "счёт", "точка", "строка",
+    "кнопка", "стиль", "форма", "письмо", "канал", "общий", "новый", "старый", "быстрый", "простой", "сейчас", "потом", "там", "тут", "здесь", "курсор", "файвер", "группе", "группы",
+    "cursor", "render", "notion", "open", "code", "word", "note", "group", "course", "stream", "point", "line", "file", "text", "time", "question", "answer", "work", "server", "client",
+    "browser", "folder", "window", "board", "station", "option", "function", "version", "model", "post", "plan", "count", "account", "thread", "shader", "order",
+    "kurs", "gruppe", "datei", "fenster", "zeit", "frage", "antwort", "arbeit", "modell", "punkt", "zeile", "seite", "notiz", "stimme", "projekt", "rechner", "tastatur", "maus", "bild", "video",
+    "musik", "telefon", "adresse", "nummer", "name", "tag", "nacht", "morgen", "heute", "immer", "wieder", "einfach", "genau", "schnell", "langsam", "klein", "gut", "neu", "alt",
+];
+
+fn translit(s: &str) -> String {
+    let mut out = String::new();
+    let mut latin_only = true;
+    for c in s.chars() {
+        let lower = c.to_lowercase().next().unwrap_or(c);
+        match lower {
+            'а' => out.push('a'),
+            'б' => out.push('b'),
+            'в' => out.push('v'),
+            'г' => out.push('g'),
+            'д' => out.push('d'),
+            'е' | 'ё' | 'э' => out.push('e'),
+            'ж' => out.push_str("zh"),
+            'з' => out.push('z'),
+            'и' | 'й' => out.push('i'),
+            'к' => out.push('k'),
+            'л' => out.push('l'),
+            'м' => out.push('m'),
+            'н' => out.push('n'),
+            'о' => out.push('o'),
+            'п' => out.push('p'),
+            'р' => out.push('r'),
+            'с' => out.push('s'),
+            'т' => out.push('t'),
+            'у' => out.push('u'),
+            'ф' => out.push('f'),
+            'х' => out.push('h'),
+            'ц' => out.push_str("ts"),
+            'ч' => out.push_str("ch"),
+            'ш' | 'щ' => out.push_str("sh"),
+            'ъ' | 'ь' => {}
+            'ы' => out.push('y'),
+            'ю' => out.push_str("yu"),
+            'я' => out.push_str("ya"),
+            c if c.is_ascii_alphanumeric() => out.push(c),
+            c if c.is_ascii_alphabetic() => out.push(c),
+            _ => latin_only = false,
+        }
+        if ('\u{0400}'..='\u{04FF}').contains(&lower) {
+            latin_only = false;
+        }
+    }
+    // немая e в конце латинского слова (не после гласной: free, see)
+    if latin_only && out.ends_with('e') && out.len() > 3 && out.chars().all(|c| c.is_ascii_alphabetic()) {
+        let prev = out.chars().nth(out.chars().count() - 2).unwrap_or('a');
+        if !"aeiouy".contains(prev) {
+            out.pop();
+        }
+    }
+    out
+}
+
+fn sound_key(s: &str) -> String {
+    let mut parts = vec![];
+    for w in s.split(|c: char| c.is_whitespace() || c == '-') {
+        if w.is_empty() {
+            continue;
+        }
+        parts.push(translit(w));
+    }
+    let joined = parts.join("").to_lowercase();
+    let mut r = joined.replace("ph", "f");
+    r = r.replace("wh", "w");
+    r = r.replace("ck", "k");
+    r = r.replace(['c', 'q'], "k");
+    r = r.replace('x', "ks");
+    r = r.replace('z', "s");
+    r = r.replace('y', "i");
+    r = r.replace("ee", "i");
+    r = r.replace("oo", "u");
+    r = r.replace("au", "o");
+    r = r.replace("sh", "s");
+    r = r.replace('w', "v");
+    let mut out = String::with_capacity(r.len());
+    let mut prev = None;
+    for c in r.chars() {
+        if Some(c) != prev {
+            out.push(c);
+        }
+        prev = Some(c);
+    }
+    out
+}
+
+fn edit_distance_one(a: &str, b: &str) -> bool {
+    let x: Vec<char> = a.chars().collect();
+    let y: Vec<char> = b.chars().collect();
+    let (la, lb) = (x.len(), y.len());
+    if la.abs_diff(lb) > 1 {
+        return false;
+    }
+    let (mut i, mut j, mut diff) = (0, 0, 0);
+    while i < la && j < lb {
+        if x[i] == y[j] {
+            i += 1;
+            j += 1;
+        } else {
+            diff += 1;
+            if diff > 1 {
+                return false;
+            }
+            if la > lb {
+                i += 1;
+            } else if lb > la {
+                j += 1;
+            } else {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    diff += (la - i) + (lb - j);
+    diff <= 1
+}
+
+fn is_cyrillic_word(s: &str) -> bool {
+    let c = s.chars().filter(|c| c.is_alphabetic()).count();
+    c > 0 && s.chars().all(|c| !c.is_alphabetic() || ('\u{0400}'..='\u{04FF}').contains(&c))
+}
+
+const ENDINGS: &[&str] = &["ами", "ом", "ем", "ой", "ов", "ам", "ах", "а", "у", "о", "е", "ы", "и"];
+
+/// Поправить почти верные имена из словаря по звучанию.
+pub fn fix_terms(text: &str, terms: &[String]) -> String {
+    let terms: Vec<(&str, String)> = terms.iter().map(|t| (t.as_str(), sound_key(t))).filter(|(_, k)| k.chars().count() >= 5).collect();
+    if terms.is_empty() {
+        return text.to_string();
+    }
+    // слова с диапазонами; обратные кавычки — защищённые участки
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut protected_ranges: Vec<(usize, usize)> = vec![];
+    let mut open: Option<usize> = None;
+    for &(i, c) in &chars {
+        if c == '`' {
+            match open.take() {
+                Some(s) => protected_ranges.push((s, i + c.len_utf8())),
+                None => open = Some(i),
+            }
+        }
+    }
+    if let Some(s) = open {
+        protected_ranges.push((s, text.len()));
+    }
+    let mut words: Vec<(usize, usize)> = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].1.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < chars.len() && !chars[i].1.is_whitespace() {
+            i += 1;
+        }
+        let start_ch = chars[s].0;
+        let end_ch = if i < chars.len() { chars[i].0 } else { text.len() };
+        let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+        // обрезаем внешнюю пунктуацию; внутренние точки/косые/собаки остаются защитой
+        let mut a = start_ch;
+        let mut b = end_ch;
+        while a < b && text[a..].chars().next().is_some_and(|c| !is_word_char(c) && !matches!(c, '/' | '\\' | '@' | ':' | '.')) {
+            a += text[a..].chars().next().unwrap().len_utf8();
+        }
+        while b > a {
+            let lc = text[..b].chars().next_back().unwrap();
+            if is_word_char(lc) || matches!(lc, '/' | '\\' | '@' | '-' | '\'') {
+                break;
+            }
+            b -= lc.len_utf8();
+        }
+        if a >= b {
+            continue;
+        }
+        let core = &text[a..b];
+        let prot = core.contains(['/', '\\', '@', ':', '.', '_']) || core.starts_with("www") || protected_ranges.iter().any(|&(ps, pe)| a < pe && b > ps);
+        if !prot {
+            words.push((a, b));
+        } else {
+            words.push((usize::MAX, usize::MAX));
+        }
+    }
+    // защищённые слова рвут окно
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    let mut wi = 0;
+    while wi < words.len() {
+        let (ws, we) = words[wi];
+        if ws == usize::MAX {
+            wi += 1;
+            continue;
+        }
+        let mut done = false;
+        let max_len = 3.min(words.len() - wi);
+        'windows: for len in (1..=max_len).rev() {
+            let mut end = we;
+            let mut ok = true;
+            for k in 1..len {
+                let (ns, ne) = words[wi + k];
+                if ns == usize::MAX || !text[end..ns].chars().all(char::is_whitespace) {
+                    ok = false;
+                    break;
+                }
+                end = ne;
+            }
+            if !ok {
+                continue;
+            }
+            // предлог или союз рядом с именем — не его часть: «GitHub и», «к Claude Code»
+            let (ls, le) = words[wi + len - 1];
+            if len > 1 && [&text[ws..we], &text[ls..le]].iter().any(|w| w.chars().count() == 1) {
+                continue;
+            }
+            let span = &text[ws..end];
+            let low = span.to_lowercase();
+            if COMMON.contains(&low.as_str()) {
+                continue;
+            }
+            let key = sound_key(span);
+            let mut hit: Option<&str> = None;
+            for (term, tk) in &terms {
+                let term: &str = term;
+                if low == term.to_lowercase() || span == term {
+                    continue;
+                }
+                if key == *tk && tk.chars().count() >= 5 {
+                    hit = Some(term);
+                    break;
+                }
+            }
+            if hit.is_none() && len == 1 && is_cyrillic_word(span) {
+                let w = span.to_lowercase();
+                for suf in ENDINGS {
+                    if let Some(stem) = w.strip_suffix(suf) {
+                        if stem.is_empty() {
+                            continue;
+                        }
+                        let k = sound_key(stem);
+                        if let Some((term, _)) = terms.iter().find(|(_, tk)| *tk == k) {
+                            hit = Some(*term);
+                            break;
+                        }
+                    }
+                }
+            }
+            if hit.is_none() {
+                for (term, tk) in &terms {
+                    let tlen = tk.chars().count();
+                    if tlen >= 6 && key.chars().count().abs_diff(tlen) <= 1 && key.chars().next() == tk.chars().next() && edit_distance_one(&key, tk) {
+                        hit = Some(*term);
+                        break;
+                    }
+                }
+            }
+            if let Some(term) = hit {
+                out.push_str(&text[pos..ws]);
+                out.push_str(term);
+                pos = end;
+                wi += len;
+                done = true;
+                break 'windows;
+            }
+        }
+        if !done {
+            wi += 1;
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
 pub fn is_browser(exe_lower: &str) -> bool {
     ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "arc.exe", "vivaldi.exe", "zen.exe", "comet.exe", "safari.exe"].contains(&exe_lower)
 }
@@ -179,5 +648,61 @@ mod tests {
         assert!(!stt_prompt(&l(&["en"]), &[]).contains("Grüße"));
         assert!(echoes_prompt("Напишите, если что-то нужно. Liebe Grüße, Max.", &p));
         assert!(!echoes_prompt("Спасибо за письмо.", &p));
+    }
+
+    #[test]
+    fn drops_subtitles_inside_text() {
+        assert_eq!(drop_subtitles("Субтитры сделал DimaTorzok."), "");
+        assert_eq!(drop_subtitles("Субтитры подготовил Иван."), "");
+        assert_eq!(drop_subtitles("Редактор субтитров А. Кулакова."), "");
+        assert_eq!(drop_subtitles("Untertitel der Amara.org"), "");
+        assert_eq!(drop_subtitles("Subtitles by John"), "");
+        assert_eq!(drop_subtitles("Transcribed by Jane."), "");
+        assert_eq!(drop_subtitles("Привет. Субтитры сделал DimaTorzok. Как дела?"), "Привет. Как дела?");
+        assert_eq!(drop_subtitles("Купи молоко. Спасибо за просмотр!"), "Купи молоко.");
+        assert_eq!(drop_subtitles("Привет. Продолжение следует…"), "Привет.");
+        assert_eq!(drop_subtitles("Купи хлеб. Спасибо за просмотр. Субтитры сделал DimaTorzok."), "Купи хлеб.");
+        assert_eq!(drop_subtitles("Привет.  Субтитры сделал DimaTorzok.  Пока."), "Привет. Пока.");
+        assert_eq!(drop_subtitles("Добавь субтитры к видео."), "Добавь субтитры к видео.");
+        assert_eq!(drop_subtitles("Субтитры нужны на немецком."), "Субтитры нужны на немецком.");
+        assert_eq!(drop_subtitles("Спасибо за просмотр. Теперь проверим настройки."), "Спасибо за просмотр. Теперь проверим настройки.");
+        assert_eq!(drop_subtitles("Привет, Дима. Мне корректор субтитров не нужен сегодня."), "Привет, Дима. Мне корректор субтитров не нужен сегодня.");
+        assert_eq!(drop_subtitles("Я сказал продолжение следует уже в середине текста. Потом ещё говорил."), "Я сказал продолжение следует уже в середине текста. Потом ещё говорил.");
+        assert_eq!(drop_subtitles("Untertitel sind hilfreich."), "Untertitel sind hilfreich.");
+    }
+
+    #[test]
+    fn fixes_terms_by_sound() {
+        let terms: Vec<String> = ["DeepSeek", "FreeBuff", "Wispr Flow", "Claude Code", "Obsidian", "Groq", "Fiverr", "OpenCode"].iter().map(|s| s.to_string()).collect();
+        let fix = |s: &str| fix_terms(s, &terms);
+        assert_eq!(fix("DeepSeq"), "DeepSeek");
+        assert_eq!(fix("дипсик"), "DeepSeek");
+        assert_eq!(fix("дипсиком"), "DeepSeek");
+        assert_eq!(fix("Deep Seek"), "DeepSeek");
+        assert_eq!(fix("Whisperflow"), "Wispr Flow");
+        assert_eq!(fix("Wisper Flow"), "Wispr Flow");
+        assert_eq!(fix("фрибаф"), "FreeBuff");
+        assert_eq!(fix("Free Buff"), "FreeBuff");
+        assert_eq!(fix("клод код"), "Claude Code");
+        assert_eq!(fix("опен код"), "OpenCode");
+        assert_eq!(fix("Открой код и посмотри"), "Открой код и посмотри");
+        assert_eq!(fix("поток"), "поток");
+        assert_eq!(fix("глубокий поиск"), "глубокий поиск");
+        assert_eq!(fix("deepseek.js"), "deepseek.js");
+        assert_eq!(fix("группа"), "группа");
+        let f = fix("файвер");
+        assert!(f == "файвер" || f == "Fiverr");
+        assert_eq!(fix("`deepseek`"), "`deepseek`");
+        assert_eq!(fix("DeepSeek"), "DeepSeek");
+    }
+}
+
+#[cfg(test)]
+mod fix_terms_edges {
+    #[test]
+    fn keeps_small_words_and_sentence_ends() {
+        let t = ["GitHub", "DeepSeek", "Claude Code"].map(String::from).to_vec();
+        assert_eq!(super::fix_terms("Открой Github и проверь, что пишет DeepSeq.", &t), "Открой GitHub и проверь, что пишет DeepSeek.");
+        assert_eq!(super::fix_terms("Вернись к CloudCode: файл deepseek.js не трогай.", &t), "Вернись к Claude Code: файл deepseek.js не трогай.");
     }
 }

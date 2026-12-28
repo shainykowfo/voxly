@@ -1,6 +1,6 @@
 [package]
 name = "voxly"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 
 [lib]
@@ -22,7 +22,7 @@ arboard = "3"
 tauri-plugin-single-instance = "2"
 png = "0.17"
 base64 = "0.22"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["macros", "time"] }
 tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
