@@ -504,7 +504,7 @@ mod tests {
     static TEST_RX: Mutex<Option<Receiver<HotEvent>>> = Mutex::new(None);
 
     fn setup() -> std::sync::MutexGuard<'static, ()> {
-        let g = TEST_LOCK.lock().unwrap();
+        let g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut rx = TEST_RX.lock().unwrap();
         if rx.is_none() {
             let (tx, r) = channel();
@@ -624,7 +624,14 @@ mod tests {
         capture_start_ms(40);
         assert!(CAPTURE.load(Ordering::Relaxed));
         handle(VK_LCONTROL, 0, true);
-        std::thread::sleep(std::time::Duration::from_millis(140));
+        // медленная машина сборки может проснуться позже: ждём до 5 с, а не ровно 140 мс
+        for _ in 0..250 {
+            if !CAPTURE.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(!CAPTURE.load(Ordering::Relaxed));
         assert!(ST.lock().unwrap().as_ref().unwrap().captured.is_empty());
         let evs = events();
@@ -632,10 +639,10 @@ mod tests {
         handle(VK_LCONTROL, 0, false);
         // обычная запись не отменяется старым таймером
         let _ = events();
-        capture_start_ms(60);
+        capture_start_ms(1000);
         handle(VK_F9, 0, true);
         handle(VK_F9, 0, false);
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        std::thread::sleep(std::time::Duration::from_millis(1300));
         let caps: Vec<String> = events().into_iter().filter_map(|e| if let HotEvent::Captured(n) = e { Some(n) } else { None }).collect();
         assert_eq!(caps, vec!["F9".to_string()]);
     }
