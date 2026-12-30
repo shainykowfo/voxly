@@ -602,9 +602,118 @@ pub fn echoes_prompt(text: &str, prompt: &str) -> bool {
     count_words(text) >= 6 && normalize_phrase(prompt).contains(&t)
 }
 
+/// «Нажми энтер», «press enter», «drück enter» в самом конце: текст без команды и нужно ли нажать Enter.
+pub fn take_send(raw: &str) -> (String, bool) {
+    const SAY: &[&str] = &["нажми энтер", "нажми интер", "нажми ентер", "нажми enter", "нажать энтер", "нажать enter", "press enter", "hit enter", "drück enter", "drücke enter", "enter drücken"];
+    /// После этих слов речь о самой клавише, а не команда.
+    const ABOUT: &[&str] = &[
+        "чтобы", "если", "когда", "и", "потом", "затем", "просто", "надо", "нужно", "можно", "не", "to", "and", "then", "if", "when", "just", "should", "must", "can", "not", "don", "t", "you", "um", "zu", "und", "dann", "wenn",
+        "nicht", "muss", "musst", "kannst", "du",
+    ];
+    let keep = |s: &str| (s.to_string(), false);
+    let mut at = vec![]; // начала слов
+    let mut inside = false;
+    for (i, c) in raw.char_indices() {
+        if c.is_alphanumeric() && !inside {
+            at.push(i);
+        }
+        inside = c.is_alphanumeric();
+    }
+    if at.len() < 2 {
+        return keep(raw);
+    }
+    let cut = at[at.len() - 2];
+    if !SAY.contains(&norm_words(&raw[cut..]).as_str()) {
+        return keep(raw);
+    }
+    let head = raw[..cut].trim_end();
+    let sentence = norm_words(head.rsplit(['.', '!', '?', '\n']).next().unwrap_or(""));
+    let words: Vec<&str> = sentence.split(' ').collect();
+    if words.last().is_some_and(|w| ABOUT.contains(w)) || words.iter().any(|w| ["чтобы", "если", "когда", "if", "when", "wenn"].contains(w)) {
+        return keep(raw);
+    }
+    // «Привет, как дела, нажми энтер.» → запятая в конце больше не нужна
+    let text = head.trim_end_matches([',', ';', '—', '–', '-', ' ']);
+    (if text.chars().any(char::is_alphanumeric) { text.to_string() } else { String::new() }, true)
+}
+
+/// Продолжить текст, который уже стоит перед курсором: пробел и маленькая буква посреди предложения.
+pub fn join_after(before: &str, text: &str, german: bool, terms: &[String]) -> String {
+    let line = before.rsplit(['\n', '\r', '\u{2029}']).next().unwrap_or("").trim_matches(['\u{200B}', '\u{FEFF}', '\u{FFFC}']);
+    let Some(last) = line.chars().last() else { return text.to_string() };
+    let glued = last.is_whitespace() || text.starts_with(['.', ',', '!', '?', ':', ';', ')', '\n', ' ']);
+    let space = !glued && (last.is_alphanumeric() || matches!(last, ',' | '.' | '!' | '?' | '…' | ':' | ';' | ')' | '»' | '”' | '%'));
+    let middle = line.trim_end().chars().last().is_some_and(|c| c.is_alphanumeric() || matches!(c, ',' | ';'));
+    let body = if middle && !german { small_first(text, terms) } else { text.to_string() };
+    format!("{}{body}", if space { " " } else { "" })
+}
+
+/// Первая буква — маленькая, если это обычное слово, а не имя, сокращение или английское «I».
+pub fn small_first(text: &str, terms: &[String]) -> String {
+    let word: String = text.chars().take_while(|c| c.is_alphanumeric()).collect();
+    let mut c = word.chars();
+    let Some(first) = c.next().filter(|c| c.is_uppercase()) else { return text.to_string() };
+    let latin = first.is_ascii_alphabetic();
+    let name = word == "I"
+        || c.any(char::is_uppercase)
+        || terms.iter().any(|t| t.split_whitespace().next().is_some_and(|h| h.eq_ignore_ascii_case(&word)))
+        || (latin && text.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)));
+    if name {
+        return text.to_string();
+    }
+    first.to_lowercase().chain(text.chars().skip(1)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_enter_at_the_end_is_a_command() {
+        for (said, text) in [
+            ("Привет, как дела? Нажми энтер.", "Привет, как дела?"),
+            ("Буду в шесть, нажми Enter", "Буду в шесть"),
+            ("Буду в 6 вечера. Нажми Интер.", "Буду в 6 вечера."),
+            ("Нажми энтер.", ""),
+            ("See you tomorrow. Press enter.", "See you tomorrow."),
+            ("I'm on my way, hit Enter!", "I'm on my way"),
+            ("Ich komme später. Drück Enter.", "Ich komme später."),
+            ("Bis morgen, Enter drücken.", "Bis morgen"),
+        ] {
+            assert_eq!(take_send(said), (text.to_string(), true), "{said}");
+        }
+        for said in ["Чтобы отправить, нажми энтер.", "Нажми энтер и подожди.", "Потом просто нажми энтер", "Скажи ему, если не идёт, нажми энтер.", "To send it, you press Enter.", "Then press Enter.", "Don't press enter", "Wenn es fertig ist, drück Enter.", "Энтер", "Отправь.", "Express enter.", ""] {
+            assert_eq!(take_send(said), (said.to_string(), false), "{said}");
+        }
+    }
+
+    #[test]
+    fn text_continues_the_field() {
+        let terms = vec!["Claude Code".to_string(), "Notion".into()];
+        for (before, said, out) in [
+            ("", "Привет", "Привет"),
+            ("Я думаю", "Что это верно.", " что это верно."),
+            ("Я думаю ", "Что это верно.", "что это верно."),
+            ("Готово.", "Дальше второй пункт.", " Дальше второй пункт."),
+            ("Готово. ", "Дальше", "Дальше"),
+            ("Готово\n", "Дальше", "Дальше"),
+            ("Список:", "Первое", " Первое"),
+            ("Дела, ", "Claude пишет код", "Claude пишет код"),
+            ("открой", "Notion", " Notion"),
+            ("это", "API сервиса", " API сервиса"),
+            ("поставь", "Obsidian на компьютер", " Obsidian на компьютер"),
+            ("and then", "I left", " I left"),
+            ("and then", "We left", " we left"),
+            ("PS C:\\> ", "Привет", "Привет"),
+            ("https://", "Example", "Example"),
+            ("(", "Смотри ниже", "Смотри ниже"),
+            ("слово", ", и ещё", ", и ещё"),
+            ("\u{200B}", "Привет", "Привет"),
+        ] {
+            assert_eq!(join_after(before, said, false, &terms), out, "{before:?} + {said:?}");
+        }
+        assert_eq!(join_after("Ich habe", "Hunger", true, &terms), " Hunger");
+    }
     use crate::settings::Snippet;
 
     #[test]

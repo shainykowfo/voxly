@@ -144,11 +144,23 @@ pub struct Settings {
     /// Раскладывать письма: приветствие, текст, прощание, имя.
     pub letters: bool,
     pub microphone: String,
+    /// Распознавание на этом компьютере (GigaAM-v4): работает, только когда модель скачана.
+    pub local_stt: bool,
     pub autostart: bool,
     pub sounds: bool,
+    /// Музыка и видео молчат, пока идёт диктовка.
+    pub mute_audio: bool,
+    /// «Нажми энтер» в конце фразы нажимает Enter после вставки.
+    pub spoken_send: bool,
+    /// Продолжать текст в поле: пробел и маленькая буква по словам перед курсором.
+    pub continue_text: bool,
     pub pill_position: String, // bottom | raised | high
     pub pill_idle: bool,
     pub keep_clipboard: bool,
+    /// Самообучение: человек исправил 1–3 слова после вставки — добавить пару в словарь.
+    pub learn_words: bool,
+    /// Микрофон открыт всегда: первое слово не теряется.
+    pub mic_ready: bool,
     /// Если фокус ушёл во время записи — вернуть его в окно, где начали.
     pub paste_to_start: bool,
     pub theme: String, // dark | light | system
@@ -197,11 +209,17 @@ impl Default for Settings {
             polish: true,
             letters: true,
             microphone: String::new(),
+            local_stt: true,
             autostart: true,
             sounds: true,
+            mute_audio: false,
+            spoken_send: true,
+            continue_text: true,
             pill_position: "bottom".into(),
             pill_idle: true,
             keep_clipboard: true,
+            learn_words: true,
+            mic_ready: false,
             paste_to_start: true,
             theme: "system".into(),
             store_history: true,

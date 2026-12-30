@@ -234,6 +234,19 @@ impl El {
         }
     }
 
+    /// Начало выделения или место курсора в поле, в знаках UTF-16.
+    pub fn selection(&self) -> Option<usize> {
+        let mut out: CFTypeRef = std::ptr::null();
+        let r = unsafe { AXUIElementCopyAttributeValue(self.raw(), CFString::new("AXSelectedTextRange").as_concrete_TypeRef(), &mut out) };
+        if r != 0 || out.is_null() {
+            return None;
+        }
+        let v = unsafe { CFType::wrap_under_create_rule(out) };
+        let mut range = [0isize; 2]; // CFRange: начало и длина
+        let ok = v.type_of() == unsafe { AXValueGetTypeID() } && unsafe { AXValueGetValue(v.as_CFTypeRef(), 4, range.as_mut_ptr() as *mut c_void) } != 0;
+        (ok && range[0] >= 0).then_some(range[0] as usize)
+    }
+
     pub fn rect(&self) -> Option<Rect> {
         match (self.get("AXPosition"), self.get("AXSize")) {
             (Val::Point(at), Val::Size(size)) => Some(Rect { at, size }),

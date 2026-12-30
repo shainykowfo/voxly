@@ -5,7 +5,7 @@ if (!window.__TAURI__) {
   const style = (id, name, prompt, apps, sites) => ({ id, name, icon: "", enabled: true, polish: true, prompt, apps, sites });
   const defaults = () => ({
     version: 5, onboarded: true, hotkeys: { dictate: "RAlt", handsfree: "RAlt+Space", paste_last: "" }, toggle_trigger: "double", enter_stops: true, languages: ["ru", "de", "en"], language_lock: "", stt_model: "auto",
-    polish: true, letters: true, microphone: "", autostart: true, sounds: true, pill_position: "bottom", pill_idle: true, keep_clipboard: true, paste_to_start: true, theme: qs.get("theme") || "dark", store_history: qs.get("history") !== "off", store_audio: false, retention_days: 0,
+    polish: true, letters: true, microphone: "", autostart: true, sounds: true, mute_audio: false, spoken_send: true, continue_text: true, pill_position: "bottom", pill_idle: true, keep_clipboard: true, learn_words: true, mic_ready: false, local_stt: true, paste_to_start: true, theme: qs.get("theme") || "dark", store_history: qs.get("history") !== "off", store_audio: false, retention_days: 0,
     styles: [
       style("default", "Everywhere else", "Any text field. Neutral, complete sentences with full punctuation.", [], []),
       style("ai", "AI chats", "A request to an AI assistant. Full punctuation and clear paragraphs. Keep every detail, number, condition and question exactly as meant.", ["claude.exe", "chatgpt.exe", "perplexity.exe"], ["claude", "chatgpt", "gemini"]),
@@ -42,7 +42,7 @@ if (!window.__TAURI__) {
     if (rest.length > 1) return false;
     if (!rest.length) return modCount > 0;
     const t = rest[0].toUpperCase();
-    if (!modCount) return /^F([1-9]|1[0-9]|2[0-4])$/.test(t) || t === "PAUSE" || t === "SCROLLLOCK";
+    if (!modCount) return !/^([A-Z0-9]|NUM.+|UP|DOWN|LEFT|RIGHT|SPACE|ENTER|TAB|BACKSPACE|DELETE|ESC|[^A-Z0-9])$/.test(t);
     return true;
   };
   const validate = (s) => {
@@ -61,7 +61,7 @@ if (!window.__TAURI__) {
   };
   const lim = (model, left) => ({ model, left, limit: left === null ? null : 100 });
   const state = () => ({
-    settings: structuredClone(settings), has_key: key, upgraded: has("news"), version: "0.5.1", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true, perms: has("noperm") ? { accessibility: false } : { accessibility: true }, dir: "C:\\Users\\you\\AppData\\Roaming\\Voxly",
+    settings: structuredClone(settings), has_key: key, own_ready: qs.get("local") === "ready", upgraded: has("news"), version: "0.5.1", mics: ["Microphone (Shure MV7)", "Headset (Jabra Evolve2)"], autostart: true, perms: has("noperm") ? { accessibility: false } : { accessibility: true }, dir: "C:\\Users\\you\\AppData\\Roaming\\Voxly",
     limits: { listen: [lim("whisper-large-v3", has("low") ? 3 : 64), lim("whisper-large-v3-turbo", has("low") ? 0 : 88)], edit: [lim("qwen/qwen3.8-27b", 71), lim("openai/gpt-oss-120b", 97), lim("openai/gpt-oss-20b", null)] },
   });
   const listeners = {};
@@ -86,6 +86,11 @@ if (!window.__TAURI__) {
       case "history_retry": Object.assign(find(a.id), { status: "ok", text: "Now it worked.", error: "", audio: false }); return find(a.id);
       case "apps": return ["claude.exe", "telegram.exe", "figma.exe", "chrome.exe", "excel.exe"];
       case "update_status": return { enabled: true, current: "0.5.1", state: qs.get("upd") || "latest", version: "0.5.2", error: null };
+      case "local_status": case "local_install": case "local_remove": {
+        const l = cmd === "local_install" ? "busy" : cmd === "local_remove" ? "none" : qs.get("local") || "none";
+        return { installed: l === "ready", busy: l === "busy", done: l === "busy" ? 71e6 : 0, total: 166999918, error: l === "error" ? "The download was interrupted: no connection. Try again to continue" : null, size_mb: 167 };
+      }
+      case "local_cancel": return null;
       case "mic_level": return Math.random() * 0.25;
       case "capture_start": case "capture_cancel": return null;
       default: return null;

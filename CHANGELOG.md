@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.8.1
+
+- "Learn words I correct" no longer remembers a half-finished edit or a typo: everyday words are never relearned, and a fix counts only after you have stopped changing it
+- Words before "то есть" stay in the text. It explains far more often than it corrects, and Voxly used to drop what was said before it
+- "н восемь" is written as n8n
+
+## 0.8.0
+
+**Names**
+- Voxly knows how about 500 apps, services and technical terms are spelled. Say "открой гитхаб" or "клод код" and get GitHub and Claude Code, without adding anything to your dictionary
+- A word that sounds like a known name is corrected only if it does not exist in Russian or English, so everyday words stay as they are
+- Names from the title of the window you are typing in are recognized too
+
+**Text**
+- Corrections are understood while you speak: "at five, no, at six" becomes "at six". A plain "there is no time, no money" stays untouched
+- Lists, numbers and punctuation spoken aloud are handled more carefully in Russian, English and German
+
+**Speed**
+- When you release the key after you have finished speaking, Voxly no longer waits a quarter of a second
+- Long phrases are recognized at every longer pause, so less is left to do at the end
+- The speech model stays ready for an hour if the computer has enough free memory
+
+**Pasting**
+- Pasting was checked in Notepad, browsers and terminals. The clipboard gets its text, picture or files back
+- Rustling and background noise no longer turn into stray words
+
+## 0.7.0
+
+**Recognition on your computer**
+- Voxly can now recognize Russian and English by itself, with the open GigaAM v4 model. On our recordings of live Russian speech it makes less than half the mistakes of Whisper large v3. There is no daily limit, and it works without the internet
+- The model is one download of 167 MB: Settings, Voice, or the button on the Home page. A Groq key is no longer required for these two languages
+- Long speech is recognized while you are still talking, so the text appears about a second after you finish, even after ten minutes
+- With a Groq key both work together: Whisper hears other languages and unfamiliar names. A German or English phrase inside Russian speech is listened to separately, so it no longer gets lost
+- Very quiet and distant speech is no longer rejected as silence
+- With the model installed, one dictation can last up to 20 minutes
+
+**Dictation**
+- Say "press enter" at the end, and Voxly presses Enter after pasting ("нажми энтер", "drück Enter")
+- Voxly continues the text that is already in the field: it adds the missing space and does not start a new sentence in the middle of yours
+- New option: music and videos go silent while you speak
+
+## 0.6.1
+
+**Recognition**
+- With a quiet microphone the ends of phrases were cut off before recognition. The silence threshold now follows the room, and quiet speech is raised to a normal level first
+- Sound is converted to 16 kHz with a proper filter, so "s", "sh" and "ch" stay clean
+- While the microphone is warm, the moment just before the key press is kept, so the first word is not lost
+- New option in Settings, Voice: keep the microphone ready all the time
+- Short phrases also go to the most accurate model while the daily limit allows
+
+**Shortcuts**
+- Click a shortcut and press any key: Insert, Home, Caps Lock, media keys and, on Windows, the side buttons of the mouse work too
+- Keys you type with need Ctrl or Alt. Voxly says so and waits for another key. Before, it silently saved a different shortcut
+- Shortcuts now also work while the Voxly window itself is active
+- The list of ready-made keys is gone, "Same as Dictate" stays as a button
+
 ## 0.6.0
 
 **Shortcuts**

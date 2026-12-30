@@ -23,7 +23,7 @@ fn state(core: &Core) -> Value {
     let now = groq::now_ms();
     let limits = |list: &[&str]| list.iter().map(|m| json!({"model": m, "left": core.quota.left(m, now).map(|x| x.0), "limit": core.quota.left(m, now).map(|x| x.1)})).collect::<Vec<_>>();
     json!({
-        "settings": core.s(), "has_key": !core.key().is_empty(), "version": env!("CARGO_PKG_VERSION"), "mics": audio::list_inputs(), "autostart": winutil::autostart_enabled(),
+        "settings": core.s(), "has_key": !core.key().is_empty(), "own_ready": core.local.installed(), "version": env!("CARGO_PKG_VERSION"), "mics": audio::list_inputs(), "autostart": winutil::autostart_enabled(),
         "perms": winutil::permissions(), "limits": {"listen": limits(&[groq::V3, groq::TURBO]), "edit": limits(&groq::WRITERS)}, "dir": core.dir.display().to_string(),
         // рядом лежат настройки 0.3: человек обновился и не знает, куда делся агент
         "upgraded": (1..5).any(|v| core.dir.join(format!("settings.v{v}.json")).exists()),
@@ -41,7 +41,7 @@ fn validate(s: &Settings) -> Result<(), String> {
             continue;
         }
         if !hook::safe_combo(k) {
-            return Err(format!("{name}: \"{k}\" would fire while you type. Add Ctrl, Alt or Shift"));
+            return Err(format!("{name}: \"{k}\" would fire while you type. Hold Ctrl or Alt with it"));
         }
     }
     // Dictate и Hands-free могут делить одну клавишу; Paste last text не делит ни с кем.
@@ -94,7 +94,12 @@ async fn run(app: &AppHandle, core: &CoreRef, cmd: &str, args: &Value) -> Result
     let str = |k: &str| args[k].as_str().unwrap_or("").to_string();
     match cmd {
         "state" => Ok(state(core)),
-        "settings_set" => accept(app, core, parse(&args["settings"])?),
+        "settings_set" => {
+            // до приведения в порядок: негодное сочетание — это ошибка, а не повод молча поставить другое
+            let raw: Settings = serde_json::from_value(args["settings"].clone()).map_err(|e| e.to_string())?;
+            validate(&raw)?;
+            accept(app, core, parse(&args["settings"])?)
+        }
         "settings_export" => {
             let dir = app.path().download_dir().or_else(|_| app.path().document_dir()).map_err(|e| e.to_string())?;
             let file = dir.join(format!("voxly-settings-{}.json", chrono::Local::now().format("%Y-%m-%d")));
@@ -293,6 +298,37 @@ async fn run(app: &AppHandle, core: &CoreRef, cmd: &str, args: &Value) -> Result
                 let _ = core.recorder.stop();
             }
             Ok(Value::Null)
+        }
+        "local_status" => Ok(json!(core.local.status())),
+        "local_install" => {
+            if !core.local.is_busy() {
+                let (app, core) = (app.clone(), core.clone());
+                tauri::async_runtime::spawn(async move {
+                    let last = std::sync::Mutex::new(std::time::Instant::now());
+                    let send = |core: &CoreRef| {
+                        let _ = app.emit("local-progress", core.local.status());
+                    };
+                    let r = core.local.install(&core.http, |_, _| {
+                        let mut t = last.lock().unwrap();
+                        if t.elapsed().as_millis() >= 200 {
+                            *t = std::time::Instant::now();
+                            send(&core);
+                        }
+                    }).await;
+                    log::log(&format!("speech model: {}", r.err().unwrap_or_else(|| "installed".into())));
+                    send(&core);
+                });
+            }
+            Ok(json!(core.local.status()))
+        }
+        "local_cancel" => {
+            core.local.cancel_install();
+            Ok(Value::Null)
+        }
+        "local_remove" => {
+            let c = core.clone();
+            tauri::async_runtime::spawn_blocking(move || c.local.remove()).await.map_err(|e| e.to_string())?;
+            Ok(json!(core.local.status()))
         }
         "open_url" => {
             let url = str("url");

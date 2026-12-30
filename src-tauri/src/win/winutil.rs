@@ -2,7 +2,6 @@
 pub use crate::clip::*;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -13,6 +12,8 @@ pub struct Foreground {
     pub exe: String,
     pub path: String,
     pub title: String,
+    /// Класс окна (mintty, PuTTY, CASCADIA_HOSTING_WINDOW_CLASS…) — по нему выбираем способ вставки.
+    pub class: String,
 }
 
 fn exe_path_of(hwnd: HWND) -> String {
@@ -45,8 +46,30 @@ pub fn foreground() -> Foreground {
         let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
         let path = exe_path_of(hwnd);
         let exe = path.rsplit('\\').next().unwrap_or("").to_string();
-        Foreground { hwnd: hwnd as isize, exe, path, title }
+        let mut cbuf = [0u16; 128];
+        let cn = GetClassNameW(hwnd, cbuf.as_mut_ptr(), cbuf.len() as i32);
+        let class = String::from_utf16_lossy(&cbuf[..cn.max(0) as usize]);
+        Foreground { hwnd: hwnd as isize, exe, path, title, class }
     }
+}
+
+/// Нажать клавиши вставки выбранным способом.
+pub fn send_paste(method: crate::clip::PasteMethod) {
+    use crate::clip::PasteMethod::*;
+    let v = b'V' as u16;
+    let inputs: Vec<INPUT> = match method {
+        CtrlV | CmdV => vec![key(VK_CONTROL, false), key(v, false), key(v, true), key(VK_CONTROL, true)],
+        CtrlShiftV => vec![key(VK_CONTROL, false), key(VK_SHIFT, false), key(v, false), key(v, true), key(VK_SHIFT, true), key(VK_CONTROL, true)],
+        ShiftInsert => vec![key(VK_SHIFT, false), key(VK_INSERT, false), key(VK_INSERT, true), key(VK_SHIFT, true)],
+    };
+    unsafe {
+        SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Активное окно запущено от администратора, а Voxly — нет.
+pub fn target_is_higher() -> bool {
+    crate::clip::sys::target_is_higher()
 }
 
 pub fn window_alive(hwnd: isize) -> bool {
@@ -86,13 +109,6 @@ fn key(vk: u16, up: bool) -> INPUT {
     i.r#type = INPUT_KEYBOARD;
     i.Anonymous.ki = KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: crate::hook::OWN_INPUT };
     i
-}
-
-pub fn send_ctrl(letter: u8) {
-    let inputs = [key(VK_CONTROL, false), key(letter as u16, false), key(letter as u16, true), key(VK_CONTROL, true)];
-    unsafe {
-        SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
-    }
 }
 
 /// Нажать клавишу несколько раз (стереть набранный триггер сниппета).
@@ -143,11 +159,6 @@ pub fn has_paste_target() -> bool {
         let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
         !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
     }
-}
-
-/// Счётчик изменений буфера обмена.
-pub fn clipboard_seq() -> u32 {
-    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// Сколько секунд пользователь ничего не нажимает.

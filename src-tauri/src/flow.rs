@@ -4,19 +4,19 @@ use crate::groq::{self, Fail, Transcript};
 use crate::history::HistoryItem;
 use crate::hook::{self, Action, HotEvent};
 use crate::settings::{Settings, Style};
-use crate::{audio, clip, flac, keys, log, text, winutil, Core, CoreRef};
+use crate::local::Word;
+use crate::{audio, caret, clip, flac, fuse, keys, learn, log, names, quiet, text, winutil, Core, CoreRef};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 
-/// Предел одной записи (10 минут без рук).
+/// Предел одной записи: облако принимает около 10 минут, распознаванию на компьютере хватает и 20.
 const MAX_SECS: u64 = 600;
+const MAX_SECS_OWN: u64 = 1200;
 /// Короче — случайное нажатие.
 const MIN_MS: u64 = 300;
-/// Тише — микрофон ничего не слышит.
-const SILENCE: f32 = 0.004;
 /// Одно нажатие: удержание короче — запись без рук, от этого порога — рация.
 const TAP_HOLD_MS: u64 = 400;
 /// Двойной тап: от этого удержания — рация.
@@ -24,7 +24,9 @@ const DOUBLE_HOLD_MS: u64 = 320;
 /// Двойной тап: сколько ждём второе нажатие.
 const DOUBLE_WAIT_MS: u64 = 450;
 /// После отпускания рации пишем ещё немного, чтобы не обрезать последнее слово.
-const TAIL_MS: u64 = 180;
+const TAIL_MS: u64 = 250;
+/// Столько ждём, если речь уже кончилась.
+const QUICK_TAIL_MS: u64 = 60;
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Phase {
@@ -45,6 +47,8 @@ pub struct Session {
     stop_on_up: bool,
     /// За время этого нажатия была другая клавиша (AltGr+Q) — не заканчиваем.
     other_key: bool,
+    /// Куски, распознанные на компьютере ещё во время речи.
+    ahead: Ahead,
     fg: winutil::Foreground,
 }
 
@@ -135,8 +139,20 @@ pub fn flash_error(app: &AppHandle, core: &CoreRef, msg: &str) {
 
 fn start_level_pump(app: AppHandle, core: CoreRef) {
     std::thread::spawn(move || {
+        let mut warned = false;
         while core.recording() {
             let _ = app.emit_to("overlay", "overlay-level", f32::from_bits(audio::LEVEL.load(Ordering::Relaxed)));
+            // первые 1,5 с полной цифровой тишины: сказать сразу, запись при этом продолжается
+            if !warned && audio::NO_SOUND.load(Ordering::Relaxed) {
+                warned = true;
+                overlay(&app, &core, "rec", "No sound from the microphone", false);
+            }
+            // микрофон отключили во время записи: распознаём то, что успели; следующая запись откроет устройство по умолчанию
+            if audio::LOST.load(Ordering::Relaxed) {
+                log::log("mic lost during recording");
+                finish(&app, &core);
+                return;
+            }
             std::thread::sleep(Duration::from_millis(33));
         }
     });
@@ -180,7 +196,8 @@ fn begin(app: &AppHandle, core: &CoreRef) {
         return;
     }
     let key = core.key();
-    if key.is_empty() {
+    let own = own_ready(core, &core.s());
+    if key.is_empty() && !own {
         drop(phase);
         flash_error(app, core, "Add your Groq key in Voxly first");
         crate::open_main(app);
@@ -197,8 +214,14 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     }
     log::log(&format!("mic open {} ms, app {}", t.elapsed().as_millis(), fg.exe));
     *phase = Phase::Recording;
+    let (sid, ahead) = (SESSION_ID.fetch_add(1, Ordering::Relaxed), Ahead::default());
+    if own {
+        core.local.prepare();
+        listen_ahead(core.clone(), sid, ahead.clone());
+    }
     *core.session.lock().unwrap() = Some(Session {
-        id: SESSION_ID.fetch_add(1, Ordering::Relaxed),
+        id: sid,
+        ahead,
         pressed: Instant::now(),
         latched: false,
         tap_pending: false,
@@ -212,8 +235,13 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     update_grabs(core);
     overlay(app, core, "rec", "", true);
     start_level_pump(app.clone(), core.clone());
+    if core.s().mute_audio {
+        quiet::hush();
+    }
     let http = core.http.clone();
-    tauri::async_runtime::spawn(async move { groq::warm(&http, &key).await });
+    if !key.is_empty() {
+        tauri::async_runtime::spawn(async move { groq::warm(&http, &key).await });
+    }
 }
 
 fn latch(app: &AppHandle, core: &CoreRef) {
@@ -235,6 +263,7 @@ fn stop(core: &CoreRef) -> Option<(Option<audio::Recorded>, Option<Session>)> {
     let out = (core.recorder.stop(), core.session.lock().unwrap().take());
     *phase = Phase::Idle;
     drop(phase);
+    quiet::restore();
     update_grabs(core);
     Some(out)
 }
@@ -251,17 +280,19 @@ fn finish(app: &AppHandle, core: &CoreRef) {
     if rec.duration_ms < MIN_MS {
         return overlay(app, core, "hidden", "", false);
     }
-    if rec.peak_rms < SILENCE {
+    if audio::silent(&rec.samples) {
         return flash_error(app, core, "Silence. Check the microphone in Settings");
     }
     overlay(app, core, "proc", "", true);
-    let trimmed = audio::trim_silence(&rec.samples, rec.peak_rms);
-    let samples = audio::squeeze_pauses(trimmed, rec.peak_rms);
+    let (loud, peak) = audio::level(&rec.samples);
+    let samples = audio::squeeze_pauses(audio::trim_silence(&loud, peak), peak);
     log::log(&format!("audio: {:.1} s, sent {:.1} s", rec.duration_ms as f64 / 1000.0, samples.len() as f64 / 16000.0));
     let job = Job {
         id: chrono::Utc::now().timestamp_millis() as u64,
         turn: core.turn_last.fetch_add(1, Ordering::SeqCst),
         samples,
+        whole: rec.samples,
+        ahead: sess.ahead,
         duration_ms: rec.duration_ms,
         fg: sess.fg,
     };
@@ -281,7 +312,11 @@ fn finish(app: &AppHandle, core: &CoreRef) {
 struct Job {
     id: u64,
     turn: u64,
+    /// Для облака: без тишины и длинных пауз.
     samples: Vec<f32>,
+    /// Вся запись и её куски, распознанные ещё во время речи.
+    whole: Vec<f32>,
+    ahead: Ahead,
     duration_ms: u64,
     fg: winutil::Foreground,
 }
@@ -295,12 +330,12 @@ fn keep_audio(core: &Core, id: u64, samples: &[f32]) -> bool {
     std::fs::write(wav_path(core, id), audio::to_wav(samples)).is_ok()
 }
 
-/// Порядок моделей распознавания: короткую фразу — самой быстрой, длинную — самой точной.
-fn listeners(choice: &str, ms: u64) -> [&'static str; 2] {
+/// Порядок моделей распознавания: пока дневной запас есть — самая точная, на исходе короткие фразы идут быстрой.
+fn listeners(choice: &str, ms: u64, plenty: bool) -> [&'static str; 2] {
     match choice {
         groq::TURBO => [groq::TURBO, groq::V3],
         groq::V3 => [groq::V3, groq::TURBO],
-        _ if ms < 3500 => [groq::TURBO, groq::V3],
+        _ if ms < 3500 && !plenty => [groq::TURBO, groq::V3],
         _ => [groq::V3, groq::TURBO],
     }
 }
@@ -392,12 +427,245 @@ async fn fill_gaps(core: &CoreRef, samples: &[f32], ms: u64, prompt: &str, lang:
     t
 }
 
+// ---------------- распознавание на компьютере ----------------
+
+/// Куски длинной диктовки, распознанные во время речи: после остановки ждать только последний.
+#[derive(Clone, Default)]
+struct Ahead(std::sync::Arc<tokio::sync::Mutex<AheadParts>>);
+
+#[derive(Default)]
+struct AheadParts {
+    /// Докуда распознано: отсчёты микрофона и его частота.
+    raw: usize,
+    rate: u32,
+    words: Vec<Word>,
+    holes: Vec<(f32, f32)>,
+}
+
+impl AheadParts {
+    /// Докуда распознано, отсчёты 16 кГц.
+    fn upto(&self) -> usize {
+        if self.rate == 0 { 0 } else { (self.raw as u64 * 16000 / self.rate as u64) as usize }
+    }
+
+    fn add(&mut self, (words, holes): Own) {
+        let at = self.upto() as f32 / 16000.0;
+        crate::local::append(&mut self.words, words, at);
+        self.holes.extend(holes.into_iter().map(|h| (h.0 + at, h.1 + at)));
+    }
+}
+
+/// Слова и секунды, где речь звучала, а слов нет.
+type Own = (Vec<Word>, Vec<(f32, f32)>);
+
+/// Распознаём ли на компьютере: модель скачана, включена и знает язык человека.
+fn own_ready(core: &Core, s: &Settings) -> bool {
+    let knows = |l: &String| l == "ru" || l == "en";
+    let lang = if s.language_lock.is_empty() { s.languages.is_empty() || s.languages.iter().any(knows) } else { knows(&s.language_lock) };
+    s.local_stt && lang && core.local.installed()
+}
+
+/// Один кусок записи: слова, затем второй проход по местам, которые модель пропустила (так бывает, когда человек сменил язык).
+async fn own_piece(core: &Core, samples: &[f32]) -> Result<Own, String> {
+    if audio::silent(samples) {
+        return Ok((vec![], vec![]));
+    }
+    let (loud, peak) = audio::level(samples);
+    let mut words = core.local.transcribe(loud.clone()).await?.words;
+    if fuse::foreign(&words) {
+        return Ok((words, vec![])); // вся запись на другом языке: по частям слушать нечего
+    }
+    let secs = loud.len() as f32 / 16000.0;
+    let spans: Vec<(f32, f32)> = words.iter().map(|w| (w.start - 0.3, w.end + 0.6)).collect();
+    let mut spots: Vec<(f32, f32)> = audio::unheard_from(&loud, peak, &spans, 12_800).into_iter().map(|(a, b)| (a as f32 / 16000.0, b as f32 / 16000.0)).collect();
+    spots.extend(fuse::islands(&words).into_iter().map(|(a, b)| (if a == 0 { 0.0 } else { words[a - 1].end }, words.get(b).map_or(secs, |w| w.start))));
+    spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    spots.dedup_by(|b, a| b.0 < a.1 + 0.3 && { a.1 = a.1.max(b.1); true });
+    // одно-два слова между пропуском и краем записи — обычно обрывки той же чужой фразы
+    for s in &mut spots {
+        if words.iter().filter(|w| w.start >= s.1 - 0.3).count() <= 2 {
+            s.1 = secs;
+        }
+        if words.iter().filter(|w| w.end <= s.0 + 0.3).count() <= 2 {
+            s.0 = 0.0;
+        }
+    }
+    spots.dedup_by(|b, a| b.0 < a.1 && { a.1 = a.1.max(b.1); true });
+    let mut holes = vec![];
+    for (a, b) in spots.into_iter().take(3) {
+        // отдельно от русской речи английскую фразу модель слышит хорошо
+        let more = core.local.transcribe(loud[(a * 16000.0) as usize..((b * 16000.0) as usize).min(loud.len())].to_vec()).await?;
+        if fuse::clean(&more.words) && (fuse::mostly_latin(&more.text) || !words.iter().any(|w| inside(w, a, b))) {
+            put(&mut words, more.words, a, b);
+        } else {
+            holes.push((a, b));
+        }
+    }
+    Ok((words, holes))
+}
+
+fn inside(w: &Word, a: f32, b: f32) -> bool {
+    let mid = (w.start + w.end) / 2.0;
+    mid >= a && mid < b
+}
+
+/// Заменить слова между секундами a и b на next (время в них — от a).
+fn put(words: &mut Vec<Word>, next: Vec<Word>, a: f32, b: f32) {
+    let i = words.iter().position(|w| (w.start + w.end) / 2.0 >= a).unwrap_or(words.len());
+    let n = words[i..].iter().take_while(|w| inside(w, a, b)).count();
+    words.splice(i..i + n, next.into_iter().map(|w| Word { start: w.start + a, end: w.end + a, ..w }));
+}
+
+/// Пока человек говорит, распознаём готовые куски: режем только в паузах.
+fn listen_ahead(core: CoreRef, sid: u64, ahead: Ahead) {
+    tauri::async_runtime::spawn(async move {
+        let live = |core: &Core| core.session.lock().unwrap().as_ref().is_some_and(|s| s.id == sid);
+        loop {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            let mut parts = ahead.0.lock().await;
+            if !live(&core) {
+                return;
+            }
+            let (from, c) = (parts.raw, core.clone());
+            let Ok(Some((raw, rate))) = tauri::async_runtime::spawn_blocking(move || c.recorder.peek(from)).await else { continue };
+            if live(&core) {
+                if let Err(e) = take_ready(&core, &mut parts, &raw, rate).await {
+                    return log::log(&format!("own: {e}"));
+                }
+            }
+        }
+    });
+}
+
+/// raw — звук, который ещё не распознан. Если его накопилось на кусок и в нём есть пауза, распознать до неё.
+async fn take_ready(core: &Core, parts: &mut AheadParts, raw: &[f32], rate: u32) -> Result<(), String> {
+    if raw.len() < rate as usize * 8 {
+        return Ok(());
+    }
+    let x = audio::resample(raw, rate, 16000);
+    // короткий кусок отрезаем только по долгой паузе — между фразами, чтобы не терять связь слов
+    let cut = if x.len() < 12 * 16000 { audio::pause_of(&x, 4 * 16000, x.len() - 3200, 45) } else { audio::best_pause(&x, 5 * 16000, x.len() - 6400) };
+    let Some(cut) = cut else { return Ok(()) };
+    let own = own_piece(core, &x[..cut]).await?;
+    parts.rate = rate;
+    parts.add(own);
+    parts.raw += (cut as u64 * rate as u64 / 16000) as usize;
+    Ok(())
+}
+
+/// Слова всей записи: готовые куски и остаток.
+async fn own_words(core: &Core, whole: &[f32], ahead: &Ahead) -> Result<Own, String> {
+    let mut parts = ahead.0.lock().await;
+    let done = parts.upto().min(whole.len());
+    if whole.len() - done > 1600 {
+        let own = own_piece(core, &whole[done..]).await?;
+        parts.add(own);
+    }
+    Ok((std::mem::take(&mut parts.words), std::mem::take(&mut parts.holes)))
+}
+
+/// Распознать диктовку. Русский и английский — на компьютере; Whisper помогает с другими языками и незнакомыми именами.
+async fn hear(core: &CoreRef, key: &str, whole: &[f32], sent: &[f32], ahead: &Ahead, ms: u64, title: &str, s: &Settings) -> Result<Transcript, Fail> {
+    if !own_ready(core, s) {
+        return recognize(core, key, sent, ms, s).await;
+    }
+    let t0 = Instant::now();
+    let ask = |x: Vec<f32>| {
+        let (core, key, s, ms) = (core.clone(), key.to_string(), s.clone(), if x.len() == sent.len() { ms } else { x.len() as u64 / 16 });
+        tauri::async_runtime::spawn(async move { recognize(&core, &key, &x, ms, &s).await })
+    };
+    let left: u32 = [groq::V3, groq::TURBO].iter().map(|m| core.quota.left(m, groq::now_ms()).map_or(100, |(l, _)| l)).sum();
+    // пока дневной запас большой, спрашиваем сразу: если помощь понадобится, она уже готова
+    let mut cloud = (!key.is_empty() && left > 60).then(|| ask(sent.to_vec()));
+    let (mut words, holes) = match own_words(core, whole, ahead).await {
+        Ok(x) => x,
+        Err(e) => {
+            log::log(&format!("own: {e}"));
+            return match cloud {
+                Some(h) => h.await.unwrap_or_else(|_| Err(Fail { kind: groq::Kind::Net, msg: "Recognition stopped".into() })),
+                None => recognize(core, key, sent, ms, s).await,
+            };
+        }
+    };
+    let own_ms = t0.elapsed().as_millis();
+    // шорох и шум модель записывает одним-двумя неуверенными словами; настоящее «да» или «стоп» она слышит увереннее
+    if fuse::rustle(&words) && audio::faint(whole) {
+        log::log("own: noise, no words");
+        return Ok(Transcript { text: String::new(), lang: "ru".into(), looped: false, parts: vec![] });
+    }
+    let others = s.language_lock.is_empty() && s.languages.iter().any(|l| l != "ru" && l != "en");
+    let strange = others && fuse::foreign(&words);
+    let lost = strange || words.is_empty();
+    let mut named = 0;
+    if !strange {
+        let fixed = names::fix(&words, &s.terms(), &names::from_title(title));
+        named = fixed.1.len();
+        words = fixed.0;
+    }
+    // короткую немецкую фразу модель уверенно пишет почти по-английски: латиницу всегда сверяем с Whisper
+    let latin = others && fuse::mostly_latin(&words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
+    let help = lost || latin || !fuse::certain(&words);
+    if help && cloud.is_none() && !key.is_empty() {
+        cloud = Some(ask(sent.to_vec()));
+    }
+    // места, которые свой распознаватель не понял, Whisper слушает отдельно: в общей записи он пишет один язык и теряет другой
+    let spots: Vec<_> = if key.is_empty() || strange {
+        vec![]
+    } else {
+        holes.iter().take(3).map(|&(a, b)| (a, b, ask(audio::level(&whole[((a * 16000.0) as usize).min(whole.len())..((b * 16000.0) as usize).min(whole.len())]).0))).collect()
+    };
+    let wait = |long: bool| if long { Duration::from_secs(12) } else { Duration::from_millis(1200) };
+    let answer = match cloud {
+        Some(h) if help => tokio::time::timeout(wait(lost), h).await.ok().and_then(|r| r.ok()),
+        _ => None,
+    };
+    let mut filled = 0;
+    for (a, b, h) in spots {
+        let Some(Ok(t)) = tokio::time::timeout(wait(true), h).await.ok().and_then(|r| r.ok()) else { continue };
+        let empty = !words.iter().any(|w| inside(w, a, b));
+        if t.looped || text::is_hallucination(&t.text) || !(empty || fuse::mostly_latin(&t.text)) {
+            continue;
+        }
+        let n = t.text.split_whitespace().count().max(1) as f32;
+        let next = t.text.split_whitespace().enumerate().map(|(i, w)| Word { text: w.into(), start: (b - a) * i as f32 / n, end: (b - a) * (i + 1) as f32 / n, sure: 1.0 }).collect();
+        put(&mut words, next, a, b);
+        filled += 1;
+    }
+    let own = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    let native = |l: &str| l == "ru" || l == "en";
+    let own_lang = if own.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) { "ru" } else { "en" };
+    let mut taken = 0;
+    let out = match answer {
+        // другой язык: свой распознаватель его не знает
+        Some(Err(e)) if strange => Err(e),
+        Some(Ok(t)) if (strange || latin) && !native(&t.lang) && !t.looped => Ok(t),
+        // свой ничего не услышал: Whisper на шуме придумывает короткие русские и английские фразы
+        Some(Ok(t)) if words.is_empty() => Ok(if native(&t.lang) && text::count_words(&t.text) < 5 { Transcript { text: String::new(), ..t } } else { t }),
+        Some(Ok(t)) if !t.looped => {
+            let (text, n) = fuse::merge(&words, &t.text);
+            taken = n;
+            Ok(Transcript { text, lang: own_lang.into(), looped: false, parts: vec![] })
+        }
+        _ => Ok(Transcript { text: own, lang: own_lang.into(), looped: false, parts: vec![] }),
+    };
+    log::log(&format!(
+        "own: {own_ms} ms, {} words, {named} names fixed, {}/{} parts heard separately{}; whisper: {}, {taken} names",
+        words.len(),
+        filled,
+        holes.len(),
+        if strange { ", another language" } else { "" },
+        if help { "asked" } else { "not needed" }
+    ));
+    out
+}
+
 /// Whisper: свободная модель, повтор при сбое сети, поправка языка.
 async fn recognize(core: &CoreRef, key: &str, samples: &[f32], ms: u64, s: &Settings) -> Result<Transcript, Fail> {
     let sound = flac::encode(samples);
     let prompt = text::stt_prompt(&s.languages, &s.terms());
     let lang = if s.languages.len() == 1 { s.languages[0].clone() } else { s.language_lock.clone() };
-    let order = listeners(&s.stt_model, ms);
+    let plenty = core.quota.left(groq::V3, groq::now_ms()).is_none_or(|(left, _)| left > 25);
+    let order = listeners(&s.stt_model, ms, plenty);
     let ask = |lang: String, model: &'static str| {
         let (sound, prompt) = (sound.clone(), prompt.clone());
         async move { groq::transcribe(&core.http, key, sound, &lang, &prompt, model, &core.quota).await }
@@ -485,8 +753,8 @@ async fn rewrite(core: CoreRef, key: String, raw: String, system: String, langs:
             }
             Err(e) => {
                 log::log(&format!("edit: {model}: {}", e.msg));
-                if e.kind == groq::Kind::Key {
-                    return None;
+                if matches!(e.kind, groq::Kind::Key | groq::Kind::Net) {
+                    return None; // без интернета вторая модель тоже не ответит
                 }
             }
         }
@@ -506,10 +774,12 @@ pub async fn refine(core: &CoreRef, key: &str, s: &Settings, raw: &str, style: &
         return (compose::plain_marks(&raw), Shape::Plain);
     }
     let shape = if s.letters { compose::shape(&raw, &style.id) } else { Shape::Plain };
+    // сперва вся правка без облака; облако — только если после неё осталось что решать
+    let clean = if s.polish { compose::tidy(&raw) } else { compose::plain_marks(&raw) };
     let left: u32 = groq::WRITERS.iter().map(|m| core.quota.left(m, groq::now_ms()).map(|(l, _)| l).unwrap_or(100)).sum();
     let mut done = None;
-    if s.polish && compose::needs_model(&raw, shape, left < 40) {
-        let parts = chunks(&raw, 3000);
+    if s.polish && !key.is_empty() && compose::needs_model(&clean, shape, left < 40) {
+        let parts = chunks(&clean, 3000);
         let one = parts.len() == 1;
         let system = compose::instructions(&s.languages, if one { shape } else { Shape::Plain }, &style.prompt, &s.terms());
         let tasks: Vec<_> = parts
@@ -523,7 +793,7 @@ pub async fn refine(core: &CoreRef, key: &str, s: &Settings, raw: &str, style: &
         }
         done = Some(out.join("\n\n"));
     }
-    let out = done.unwrap_or_else(|| if s.polish { compose::tidy(&raw) } else { compose::plain_marks(&raw) });
+    let out = done.unwrap_or(clean);
     // после правки имена с большой буквы и предложения на месте: письмо видно, даже если в расшифровке его не было
     let shape = if s.letters && shape == Shape::Plain { compose::shape(&out, &style.id) } else { shape };
     (text::apply_replacements(&compose::finish(&out, shape, &style.id), &s.replacements()), shape)
@@ -540,9 +810,34 @@ struct Pasted {
 static PASTED: Mutex<Option<Pasted>> = Mutex::new(None);
 
 /// Вставка в окно, где начали запись (если фокус ушёл), когда клавиши отпущены.
-async fn paste_into(fg: &winutil::Foreground, text: &str, s: &Settings, letter: bool, to_start: bool) -> Result<bool, String> {
+/// Enter после вставки: только если впереди то же окно, где начали говорить.
+async fn press_enter(fg: &winutil::Foreground) {
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let hwnd = fg.hwnd;
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        hook::wait_modifiers_released(800);
+        if hwnd != 0 && winutil::foreground().hwnd == hwnd {
+            winutil::tap(keys::VK_RETURN, 1);
+        }
+    })
+    .await;
+}
+
+/// Что получилось при вставке: итог, окно-цель и вставленный текст (для самообучения).
+struct Pasting {
+    end: clip::PasteEnd,
+    target: isize,
+    text: String,
+}
+
+/// lang — язык диктовки; пусто, если текст вставляем как есть (из истории).
+async fn paste_into(fg: &winutil::Foreground, text: &str, s: &Settings, letter: bool, to_start: bool, lang: &str) -> Result<Pasting, String> {
     let (fg, text, keep) = (fg.clone(), text.to_string(), s.keep_clipboard);
+    let (look, german) = (s.continue_text && !lang.is_empty() && !letter, lang == "de");
+    let terms: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
     let to_start = to_start && s.paste_to_start;
+    // вставка готового текста из истории (paste_ready: letter=false, to_start=false, lang="") не склеивается с прошлой диктовкой
+    let from_history = !letter && !to_start && lang.is_empty();
     tauri::async_runtime::spawn_blocking(move || {
         hook::wait_modifiers_released(800);
         let cur = winutil::foreground();
@@ -552,21 +847,29 @@ async fn paste_into(fg: &winutil::Foreground, text: &str, s: &Settings, letter: 
         }
         let activity = hook::ACTIVITY.load(Ordering::Relaxed);
         let mut last = PASTED.lock().unwrap();
-        let same = last.as_ref().filter(|p| p.hwnd == target && p.activity == activity && p.at.elapsed() < Duration::from_secs(600));
+        let same = if from_history { None } else { last.as_ref().filter(|p| p.hwnd == target && p.activity == activity && p.at.elapsed() < Duration::from_secs(600)) };
         let glue = same.map(|p| if p.letter { "\n\n" } else { compose::joiner(&p.text, &text) }).unwrap_or("");
-        let out = format!("{glue}{text}");
-        let r = winutil::paste(&out, keep);
-        *last = matches!(r, Ok(true)).then(|| Pasted { hwnd: target, activity, at: Instant::now(), text, letter });
-        r
+        let out = match same.is_none().then(|| if look { caret::before() } else { None }).flatten() {
+            Some(before) => text::join_after(&before, &text, german, &terms),
+            None => format!("{glue}{text}"),
+        };
+        match winutil::paste(&out, keep) {
+            Ok(end) => {
+                *last = (end == clip::PasteEnd::Pasted && !from_history).then(|| Pasted { hwnd: target, activity, at: Instant::now(), text: text.clone(), letter });
+                Ok(Pasting { end, target, text: out })
+            }
+            Err(e) => Err(e),
+        }
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn pasted(app: &AppHandle, core: &CoreRef, r: Result<bool, String>, note: &str) {
+fn pasted(app: &AppHandle, core: &CoreRef, r: Result<clip::PasteEnd, String>, note: &str) {
     match r {
-        Ok(true) => flash(app, core, "done", note, if note.is_empty() { 700 } else { 1100 }),
-        Ok(false) => flash(app, core, "info", if cfg!(target_os = "macos") { "Copied. Press Cmd+V to paste" } else { "Copied. Press Ctrl+V to paste" }, 2400),
+        Ok(clip::PasteEnd::Pasted) => flash(app, core, "done", note, if note.is_empty() { 700 } else { 1100 }),
+        Ok(clip::PasteEnd::Admin) => flash(app, core, "info", "This app runs as administrator. Press Ctrl+V", 3600),
+        Ok(clip::PasteEnd::Copied) => flash(app, core, "info", if cfg!(target_os = "macos") { "Copied. Press Cmd+V to paste" } else { "Copied. Press Ctrl+V to paste" }, 2400),
         Err(e) => flash_error(app, core, &format!("Clipboard: {e}")),
     }
 }
@@ -591,7 +894,7 @@ async fn process(app: &AppHandle, core: &CoreRef, job: Job) {
         duration_ms: job.duration_ms,
         ..Default::default()
     };
-    let heard = match recognize(core, &key, &job.samples, job.duration_ms, &s).await {
+    let heard = match hear(core, &key, &job.whole, &job.samples, &job.ahead, job.duration_ms, &job.fg.title, &s).await {
         Ok(t) => t,
         Err(e) => {
             // запись не пропадает: её можно распознать позже из истории
@@ -607,7 +910,14 @@ async fn process(app: &AppHandle, core: &CoreRef, job: Job) {
     if text::is_subtitle(&heard.text) {
         return flash_error(app, core, "Didn't catch that. Try again");
     }
-    item.raw = heard.text;
+    let (said, send) = if s.spoken_send { text::take_send(&heard.text) } else { (heard.text, false) };
+    if said.is_empty() {
+        // вся диктовка — команда: отправляем то, что уже набрано
+        core.wait_turn(job.turn).await;
+        press_enter(fg).await;
+        return flash(app, core, "done", "", 700);
+    }
+    item.raw = said;
     item.lang = heard.lang;
     let snippet = text::match_snippet(&item.raw, &s.snippets).map(|sn| text::expand_vars(&sn.text, &clip::text()));
     if let Some(t) = snippet {
@@ -624,8 +934,18 @@ async fn process(app: &AppHandle, core: &CoreRef, job: Job) {
         item.letter = shape == Shape::Letter;
     }
     core.wait_turn(job.turn).await;
-    let r = paste_into(fg, &item.text, &s, item.letter, true).await;
-    pasted(app, core, r, if item.letter { "Laid out as a letter" } else { "" });
+    let r = paste_into(fg, &item.text, &s, item.letter, true, &item.lang).await;
+    let end = r.as_ref().map(|p| p.end).map_err(|e| e.clone());
+    if send && end == Ok(clip::PasteEnd::Pasted) {
+        press_enter(fg).await;
+    }
+    // человек исправил слово после вставки — запомнить пару (только если вставка удалась)
+    if let Ok(p) = &r {
+        if p.end == clip::PasteEnd::Pasted {
+            learn::watch(app.clone(), core.clone(), p.target, p.text.clone());
+        }
+    }
+    pasted(app, core, end, if item.letter { "Laid out as a letter" } else { "" });
     item.latency_ms = t0.elapsed().as_millis() as u64;
     item.status = "ok".into();
     item.audio = s.store_audio && s.store_history && keep_audio(core, job.id, &job.samples);
@@ -649,7 +969,7 @@ pub async fn retry(app: &AppHandle, core: &CoreRef, id: u64) -> Result<HistoryIt
     let key = core.key();
     let samples = audio::read_wav(&wav_path(core, id).to_string_lossy()).map_err(|_| "The recording is no longer there")?;
     let t0 = Instant::now();
-    let heard = recognize(core, &key, &samples, item.duration_ms, &s).await.map_err(|e| e.msg)?;
+    let heard = hear(core, &key, &samples, &samples, &Ahead::default(), item.duration_ms, &item.title, &s).await.map_err(|e| e.msg)?;
     if text::is_subtitle(&heard.text) {
         return Err("There is no speech in this recording".into());
     }
@@ -675,8 +995,8 @@ pub async fn retry(app: &AppHandle, core: &CoreRef, id: u64) -> Result<HistoryIt
 
 /// Вставить готовый текст в активное окно (из истории или по клавише).
 pub async fn paste_ready(app: &AppHandle, core: &CoreRef, text: &str) {
-    let r = paste_into(&winutil::foreground(), text, &core.s(), false, false).await;
-    pasted(app, core, r, "");
+    let r = paste_into(&winutil::foreground(), text, &core.s(), false, false, "").await;
+    pasted(app, core, r.map(|p| p.end), "");
 }
 
 // ---------------- клавиши ----------------
@@ -719,7 +1039,11 @@ fn schedule_tail(app: &AppHandle, core: &CoreRef, sid: u64) {
     }
     let (app, core) = (app.clone(), core.clone());
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(TAIL_MS));
+        // обычно человек отпускает клавишу, уже договорив: тогда ждать весь хвост незачем
+        std::thread::sleep(Duration::from_millis(QUICK_TAIL_MS));
+        if !core.recorder.peek(0).is_some_and(|(x, rate)| audio::ended(&x[x.len().saturating_sub(rate as usize * 8)..], rate)) {
+            std::thread::sleep(Duration::from_millis(TAIL_MS - QUICK_TAIL_MS));
+        }
         let fire = {
             let mut g = core.session.lock().unwrap();
             match g.as_mut() {
@@ -856,7 +1180,8 @@ pub fn run_controller(app: AppHandle, core: CoreRef, rx: std::sync::mpsc::Receiv
     // предел длины записи
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(500));
-        if core2.session.lock().unwrap().as_ref().is_some_and(|s| s.pressed.elapsed().as_secs() >= MAX_SECS) {
+        let secs = core2.session.lock().unwrap().as_ref().map_or(0, |s| s.pressed.elapsed().as_secs());
+        if secs >= MAX_SECS && (secs >= MAX_SECS_OWN || !own_ready(&core2, &core2.s())) {
             finish(&app2, &core2);
         }
     });
@@ -874,6 +1199,10 @@ pub fn apply_settings(core: &Core) {
     hook::set_bindings(binds);
     hook::set_expansions(&s.snippets);
     hook::MARKER.store(hook::marker_vk(&s.snippet_marker), Ordering::Relaxed);
+    audio::ALWAYS.store(s.mic_ready, Ordering::Relaxed);
+    if s.mic_ready && !core.key().is_empty() {
+        core.recorder.warm(Some(s.microphone.clone()).filter(|m| !m.is_empty()));
+    }
 }
 
 #[cfg(test)]
@@ -909,20 +1238,37 @@ mod tests {
         let list = std::fs::read_to_string(std::env::var("VOXLY_LIVE").expect("VOXLY_LIVE")).unwrap();
         let dir = std::env::temp_dir().join("voxly-live");
         std::fs::create_dir_all(&dir).unwrap();
+        log::init(dir.clone());
         let mut s = Settings::default();
         s.languages = ["ru", "de", "en"].map(String::from).to_vec();
+        s.stt_model = std::env::var("VOXLY_STT").unwrap_or(s.stt_model);
+        // VOXLY_TERMS=Voxly,GitHub — слова из словаря человека
+        let terms = std::env::var("VOXLY_TERMS").unwrap_or_default();
+        s.dictionary = terms.split(',').filter(|t| !t.is_empty()).map(|t| crate::settings::DictEntry { term: t.into(), from: String::new() }).collect();
         let core: CoreRef = std::sync::Arc::new(Core::new(dir, s.clone(), vec![], Default::default(), String::new()));
         let key = core.key();
         for line in list.lines().filter(|l| l.contains('|')) {
             let (style, what) = line.split_once('|').unwrap();
             let t0 = Instant::now();
             let raw = if what.ends_with(".wav") {
-                let samples = audio::read_wav(what).unwrap();
-                let peak = audio::peak_rms(&samples);
-                // VOXLY_RAW=1 — без сжатия пауз, для сравнения
-                let samples = if std::env::var("VOXLY_RAW").is_ok() { samples } else { audio::squeeze_pauses(audio::trim_silence(&samples, peak), peak) };
-                let ms = samples.len() as u64 / 16;
-                match recognize(&core, &key, &samples, ms, &s).await {
+                // весь путь диктовки; модель лежит в voxly-live/models. VOXLY_OFFLINE=1 — без облака
+                let whole = audio::read_wav(what).unwrap();
+                let (loud, peak) = audio::level(&whole);
+                let samples = audio::squeeze_pauses(audio::trim_silence(&loud, peak), peak);
+                let key = if std::env::var("VOXLY_OFFLINE").is_ok() { String::new() } else { key.clone() };
+                let ahead = Ahead::default();
+                if std::env::var("VOXLY_AHEAD").is_ok() {
+                    // как при живой записи: звук прибывает по секунде
+                    let mut parts = ahead.0.lock().await;
+                    for sec in 1..=whole.len() / 16000 {
+                        let from = parts.raw;
+                        take_ready(&core, &mut parts, &whole[from..sec * 16000], 16000).await.unwrap();
+                    }
+                }
+                let t0 = Instant::now();
+                let r = hear(&core, &key, &whole, &samples, &ahead, whole.len() as u64 / 16, "", &s).await;
+                println!("\n{what}: {} ms", t0.elapsed().as_millis());
+                match r {
                     Ok(t) => t.text,
                     Err(e) => {
                         println!("\n### {what}: {}", e.msg);
@@ -934,16 +1280,17 @@ mod tests {
             };
             let heard = t0.elapsed().as_millis();
             let style = s.styles.iter().find(|x| x.id == style).unwrap();
-            let (out, shape) = refine(&core, &key, &s, &raw, style).await;
+            let (out, shape) = if style.id == "raw" { (raw.clone(), Shape::Plain) } else { refine(&core, if std::env::var("VOXLY_OFFLINE").is_ok() { "" } else { &key }, &s, &raw, style).await };
             println!("\n### {} {shape:?}, speech {heard} ms, total {} ms\nRAW {raw}\nOUT {out}", style.id, t0.elapsed().as_millis());
         }
     }
 
     #[test]
     fn picks_the_listener() {
-        assert_eq!(listeners("auto", 2000)[0], groq::TURBO);
-        assert_eq!(listeners("auto", 9000), [groq::V3, groq::TURBO]);
-        assert_eq!(listeners(groq::TURBO, 9000)[0], groq::TURBO);
+        assert_eq!(listeners("auto", 2000, true)[0], groq::V3);
+        assert_eq!(listeners("auto", 2000, false)[0], groq::TURBO);
+        assert_eq!(listeners("auto", 9000, false), [groq::V3, groq::TURBO]);
+        assert_eq!(listeners(groq::TURBO, 9000, true)[0], groq::TURBO);
         assert!(limit_message(864).contains("15 min") && limit_message(3).contains("5 s"));
     }
 }

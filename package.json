@@ -1,12 +1,12 @@
 {
   "name": "voxly",
-  "version": "0.6.0",
+  "version": "0.8.1",
   "description": "Push-to-talk dictation for Windows and macOS",
   "private": true,
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
-    "test": "cargo test --manifest-path src-tauri/Cargo.toml"
+    "test": "cd src-tauri && cargo test"
   },
   "keywords": [],
   "author": "shainykowfo",

@@ -1,10 +1,13 @@
 //! Voxly для Windows и macOS: диктовка в любое приложение.
 //! Правый Alt: держать — рация, двойной тап — запись до следующего нажатия; RAlt+Space — без рук; Esc — отмена.
 mod audio;
+mod caret;
 mod clip;
 mod compose;
+mod edits;
 mod flac;
 mod flow;
+mod fuse;
 mod groq;
 mod history;
 mod hook;
@@ -13,10 +16,15 @@ mod hook;
 mod input;
 mod ipc;
 mod keys;
+mod lists;
+mod learn;
+mod local;
+mod names;
 mod log;
 #[cfg(target_os = "macos")]
 #[path = "mac/ffi.rs"]
 mod mac;
+mod quiet;
 mod quota;
 mod secret;
 mod settings;
@@ -47,6 +55,7 @@ pub struct Core {
     phase: Mutex<Phase>,
     session: Mutex<Option<Session>>,
     recorder: audio::Recorder,
+    local: local::Local,
     http: reqwest::Client,
     quota: quota::Quota,
     /// Ключ Groq в памяти; на диске он только в хранилище ключей системы.
@@ -73,6 +82,7 @@ impl Core {
             phase: Mutex::new(Phase::Idle),
             session: Mutex::new(None),
             recorder: audio::Recorder::new(),
+            local: local::Local::new(&dir),
             http: groq::client(),
             quota: quota::Quota::load(&dir),
             key: Mutex::new(key),
@@ -339,6 +349,9 @@ fn load_settings(dir: &Path) -> (Settings, Option<String>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Иначе tao подписывает процесс на raw input, пока окно Voxly активно, и Windows перестаёт звать наш перехват клавиш:
+        // в своём окне не работали ни диктовка, ни запись сочетания в настройках.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_main(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![ipc::call])
@@ -352,6 +365,7 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let dir = app.path().app_data_dir().expect("app data dir");
             log::init(dir.clone());
+            quiet::init(&dir);
             log::log(&format!("start {}", env!("CARGO_PKG_VERSION")));
             let (settings, old_key) = load_settings(&dir);
             let mut key = secret::read().unwrap_or_default();
@@ -403,7 +417,7 @@ pub fn run() {
                 std::thread::sleep(Duration::from_millis(900));
                 overlay(&app, &core, "hidden", "", false);
                 // открыли сами — показываем окно; запустилась вместе с системой — молча ждём клавишу
-                if !core.s().onboarded || core.key().is_empty() || !std::env::args().any(|a| a == "--autostart") {
+                if !core.s().onboarded || (core.key().is_empty() && !core.local.installed()) || !std::env::args().any(|a| a == "--autostart") {
                     open_main(&app);
                 }
             });
@@ -413,6 +427,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, ev| match ev {
             tauri::RunEvent::Exit => {
+                quiet::restore();
                 if let Some(core) = app.try_state::<CoreRef>() {
                     core.empty_trash();
                 }

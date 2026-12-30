@@ -1,4 +1,7 @@
 //! Коды клавиш (значения Windows Virtual-Key) — общий язык сочетаний для обеих систем. На macOS их переводит mac/input.rs.
+pub const VK_MBUTTON: u16 = 4;
+pub const VK_XBUTTON1: u16 = 5;
+pub const VK_XBUTTON2: u16 = 6;
 pub const VK_BACK: u16 = 8;
 pub const VK_TAB: u16 = 9;
 pub const VK_RETURN: u16 = 13;

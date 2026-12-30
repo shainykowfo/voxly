@@ -1,0 +1,506 @@
+1Password|уан пассворд,ван пассворд
+AMD|эй эм ди
+API|апи,эй пи ай||ipi
+AWS|эй дабл ю эс,а вэ эс,амазон
+Ableton|эйблтон,аблетон
+Adobe|адоби,эдоби
+After Effects|афтер эффектс,афтер эффект
+Airbnb|эйрбиэнби,эйр бнб
+Airtable|эйртейбл,эиртейбл
+AliExpress|алиэкспресс
+Alibaba|алибаба
+Amazon|амазон
+Amazon Web Services|амазон веб сервисес
+Android|андроид,андройд
+Android Studio|андроид студио
+Angular|ангуляр,энгуляр
+AngularJS|ангуляр джей эс
+Ansible|ансибл,энсибл
+Anthropic|антропик,антропик
+Antigravity|антигравити,анти гравити
+Apache|апаче
+Apple|эппл,эпл
+Appwrite|аппрайт
+Asana|асана
+Audacity|аудасити
+AutoGPT|авто гпт,авто джипити
+Avito|авито
+Azure|азур,эжер
+Basecamp|бейскемп,бейс камп
+Behance|биханс
+Binance|бинанс
+Bitbucket|битбакет
+Bitwarden|битварден
+Blackbox|блэкбокс,блэк бокс
+Blender||блендер
+Bloomberg|блумберг,блюмберг
+Bootstrap|бутстрап,бутстрап
+Brave|брейв||бриф,брав
+Bybit|байбит
+C#|си шарп
+C++|си плюс плюс
+CLI|си эл ай,кли
+CLion|силайон,клион
+CSS|си эс эс,цсс
+CSS3|си эс эс три
+CSV|си эс ви
+Caddy|кэдди,кадди
+Calendly|календли
+CapCut|капкат,кэпкат
+CentOS|сентос
+Cerebras|серебрас,церебрас
+Character AI|карактер эй ай
+ChatGPT|чат гпт,чат джипити,чатпт,чат жпт
+Cherry Studio|черри студио
+Chrome||хром
+Chromium|хромиум,chromium
+Cinema 4D|синема фор ди,синема 4д
+CircleCI|серкл си ай,серкл сиай
+Claude|клод,клауд,клоуд
+Claude Code|клод код,клауд код,клоуд код,клод коуд,клод кот
+ClickHouse|кликхаус
+ClickUp|кликап,клик ап
+Clojure|кложур
+Cloudflare|клаудфлер,клаудфлэр,клоудфлер
+Cloudflare Pages|клаудфлер пейджес
+Codecademy|код академи,коуд академи
+Codeium|кодеум
+Codewars|кодварс,код варс
+Codex||кодекс
+Coinbase|коинбейс
+ComfyUI|комфи ю ай,комфиуи
+Confluence|конфлюенс
+Contentful|контентфул
+ConvertKit|конверткит
+Copilot|копилот,копайлот
+Copilot Chat|копилот чат
+Coursera|курсера
+Cursor|кёрсор,керсор|курсор
+D3.js|дэ три джей эс
+DNS|дэ эн эс,днс
+DaVinci Resolve|давинчи резолв
+DataGrip|дата грип,дейтагрип
+Databricks|датабрикс
+Datadog|дейтадог
+Debian|дебиан,дебиан
+DeepSeek|дипсик,дип сик,dipsyc
+Deno|дено
+DevOps|девопс,дэвопс
+Devin|девин
+Digital Ocean|диджитал оушен
+DigitalOcean|диджитал оушен,диджитал ошен
+DirectX|директ икс
+Directus|директус
+Discord|дискорд
+Django|джанго
+Docker|доккер,дакр,dakr|докер
+Docker Compose|докер композ
+Dockerfile|докерфайл
+Doodle|дудл
+Dribbble|дриббл
+Dropbox|дропбокс
+Drupal|друпал
+Duolingo|дуолинго
+DynamoDB|динамодб
+ESLint|эс линт,излинт
+Edge|эдж
+Elasticsearch|эластик серч,эластиксёрч
+Elementor|элементор
+ElevenLabs|элевен лабс,илевен лабс,элевенлабс,элевен
+Emacs|эмакс,иемакс
+Epic Games|эпик геймс
+Erlang|эрланг
+Etsy|этси
+Evernote|эверноут,эвернот
+Excalidraw|экскалидро
+Excel|эксель,ексель
+Exercism|экзерцизм
+ExpressVPN|экспресс ви пи эн
+FFmpeg|эф эф эм пег,ффмпег
+FL Studio|эф эл студио,фл студио
+FTP|эф ти пи
+Facebook|фейсбук,фейсбуке
+FastAPI|фаст апи,фастапи,фаст эй пи ай
+Feedly|фидли
+Figma|фигма
+Filmora|фильмоа,филмора
+Firebase|файербейс,фаербейс
+Firefox|фаерфокс,файрфокс
+Fiverr|файвер,фавер,фиверр
+Flask|фласк,фляск
+Flutter|флаттер,флатер
+Framer|фреймер,фрэймер
+FreeBuff|фрибаф,фри бафф,фрибафф
+Freshdesk|фрешдеск
+GPT|джипити,гпт
+GPT-4|джипити четыре,гпт четыре
+GPT-5|джипити пять,гпт пять
+GarageBand|гаражбенд
+Gatsby|гэтсби,гетсби
+Gemini|джемини,гемини,джеминай
+GigaChat|гигачат,гига чат
+Git|гит
+GitHub|гитхаб,гит хаб,гидхаб,гитоп,gitop
+GitHub Actions|гитхаб экшенс,гитхаб экшнс,гитхаб экшн
+GitHub Copilot|гитхаб копилот
+GitHub Desktop|гитхаб десктоп
+GitHub Pages|гитхаб пейджес
+GitKraken|гиткракен
+GitLab|гитлаб
+GitLab CI|гитлаб си ай,гитлаб сиай
+Gmail|джимейл,гмейл,джи мейл
+GoLand|гоуленд,голанд
+Godot|годо,гудот
+Golang|гоуланг,голанг
+Google|гугл,гугле,гугла
+Google Cloud|гугл клауд,гугл клоуд
+Google Docs|гугл докс,гугл документс
+Google Drive|гугл драйв
+Google Forms|гугл формс
+Google Meet|гугл мит
+Google Sheets|гугл шитс,гугл щитс
+Google Workspace|гугл воркспейс
+Gradle|грейдл,градл
+Grafana|графана
+GraphQL|граф кью эл,графкл,графкуэль
+Grok|грок,гроук
+HTML|эйч ти эм эл,хтмл
+HTML5|эйч ти эм эл пять,хтмл пять
+HTTP|эйч ти ти пи,аш ти ти пи
+HTTPS|эйч ти ти пи эс
+Hacker News|хакер ньюс
+HackerRank|хакерранк,хакер рэнк
+Haiku|хайку
+Haskell|хаскель,хаскелл
+Hasura|хасура
+Heroku|хероку,героку
+Hetzner|хецнер,гетцнер
+HeyGen|хейген,хей джен
+Hibernate|хибернейт
+Higgsfield|хигсфилд,хагсфилд,хисфилд
+Hostinger|хостингер
+HubSpot|хабспот
+Hugging Face|хагинг фейс,хаггинг фейс,хаггингфейс
+IMAP|ай мап
+InfluxDB|инфлакс дб,инфлюкс дб
+Insomnia|инсомния
+Instagram|инстаграм,инстаграмм
+Instapaper|инстапейпер
+IntelliJ|интеллиджей,интелиджей
+IntelliJ IDEA|интеллиджей идея,интелиджей,интеллидж
+JPEG|джей пег,жпег
+JSON|джейсон,жсон
+JVM|джей ви эм
+JWT|джей дабл ю ти,джот
+Java|джава
+JavaScript|джаваскрипт,яваскрипт,джава скрипт
+Jenkins|дженкинс
+Jetpack Compose|джетпак компоуз,джетпак композ
+Jira|джира
+Jitsi|джитси
+Joomla|джумала
+Jupyter|джутпайтер
+Kafka||кафка
+Kaggle|кеггл,каггл,кегл
+KeePass|кипас,ки пасс
+Keras|керас,керас
+Kibana|кибана
+Kimi|кими
+Kinopoisk|кинопоиск
+Klaviyo|клавийо
+Kling|клинг
+Kotlin|котлин,котлин
+Kubernetes|кубернетес,кубер,к8с
+LM Studio|эл эм студио,лм студио
+LaTeX|латех
+LangChain|ленгчейн,ленг чейн,лангчейн
+Laravel|ларавел
+LastPass|ластпасс
+LeetCode|литкод
+Lightroom|лайтрум
+Linear|линеар
+LinkedIn|линкедин,линкед ин
+Linode|линод
+Linux|линукс
+Logic Pro|лоджик про
+Logseq|логсек,лог сик
+Logstash|логстеш,лог стэш
+Loom||лум
+Lovable|лавабл,лавэбл
+Lucid|люсид
+MATLAB|матлаб
+MCP|эм си пи,мцп
+Magento|мадженто
+Mail.ru|мейл ру,мейл точка ру
+Mailchimp|мейлчимп
+Malt|мальт
+Manjaro|манджаро
+MariaDB|мариа дб
+Markdown|маркдаун,марк даун
+Mastercard|мастеркард
+Matplotlib|матплотлиб,метплотлиб
+Maven|мавен,мейвен
+Memcached|мемкешд,мемкэшд
+MetaTrader|метатрейдер,мета трейдер
+Microsoft|майкрософт,майкрософт
+Microsoft Teams|майкрософт тимс
+Midjourney|миджорни,миджорней
+Mistral|мистрал|мистраль
+Mixtral|микстраль
+MobX|мобэкс,моб икс
+MongoDB|монго дб,монгодб
+Msty|мисти
+MySQL|май эс кью эл,майсиквел
+Neo4j|нео фор джей,нео4джей
+Neovim|неовим,нео вим
+Netflix|нетфликс
+Netlify|нетлифай,нетлифи
+Next.js|некст джей эс,некст джс,next точка js,next js
+Nginx|нжинкс,энжинкс,нгинкс
+Nintendo|нинтендо
+Node|ноуд,нод
+Node.js|ноуд джей эс,нод джей эс,ноуд дот джей эс,нода
+NordVPN|норд ви пи эн,нордвпн
+Notion|ноушен,ноушн,нотион,ношен,ноушин||нэш,нашем,ношем
+Notion AI|ноушен эй ай
+Notion Calendar|ноушен календар
+NumPy|нампай
+Nuxt|накст,нукст
+Nuxt.js|накст джей эс,нукст джей эс
+Nvidia|энвидиа,нвидиа,нвидия
+OAuth|оус
+OBS|о би эс,обс
+OBS Studio|обс студио
+Objective-C|обджектив си,обжектив си
+Obsidian|обсидиан
+Obsidian Sync|обсидиан синк
+Ollama|олама,оллама
+OneDrive|вандрайв,уан драйв
+OneNote|ваннот,уан ноут
+OpenAI|опен эй ай,опен аи,опеней
+OpenAPI|опен апи,опен эй пи ай
+OpenCode|опен код,опенкод
+OpenGL|опен джи эл
+OpenRouter|опен роутер,опенраутер
+OpenSearch|опен серч
+OpenShift|опеншифт,опен шифт
+Opera||опера
+Opus||опус
+Outlook|аутлук,оутлук
+PDF|пэ дэ эф,пидиэф
+PHP|пхп,пи эйч пи
+Pandas|пандас
+Patreon|патреон
+PayPal|пейпал,пейпел
+Perplexity|перплексити
+Photoshop|фотошоп,фотошопе
+PhpStorm|пхпсторм,пхп сторм
+Pinterest|пинтерест
+Pipedrive|пайпдрайв
+PlayStation|плейстейшн,плейстешн
+Playwright|плейрайт,плейврайт
+PocketBase|покет бейс,покетбейс
+Podman|подман
+Portainer|портейнер
+PostCSS|пост си эс эс
+PostgreSQL|постгрес,постгрес кью эл,постгрескьюэл
+Postgres|постгрес,постгрес
+Postman|постман
+Power BI|пауэр би ай,повер би
+PowerPoint|пауэрпоинт,поверпоинт
+PowerShell|пауэршелл,повершелл,пауэр шелл
+Premiere Pro|премьер про
+Prettier|приттиер,преттиер,притиер
+Prisma||призма
+Product Hunt|продакт хант
+ProtonMail|протон мейл
+Puppeteer|паппетир
+PyCharm|пайчарм,пичарм
+PyPI|пайпи
+PyTorch|пайторч,питорч,пай торч
+Pydantic|пайдантик,пидантик
+Python|пайтон|питон
+Qualcomm|квалком
+Qwen|квен,квин
+RAG|рэг,раг
+REST API|рест апи,рест эй пи ай
+RSS|эр эс эс
+RabbitMQ|рэббит эм кью,раббит мкью
+Rails|рейлс,рэйлс
+Railway|рейлвей,рэйлвей
+Rancher|ранчер
+Raycast|рейкаст
+React|реакт,риакт
+React Native|реакт нейтив,реакт натив
+Readwise|ридвайс
+Red Hat|ред хэт
+Reddit|реддит,рэдит
+Redis|редис
+Redux|редакс,редукс
+Remotion|ремоушен,ремошн,римоушен,ремотеон
+Replicate|репликейт,репликат
+Replit|реплит,реплит
+Reuters|ротерс
+Revolut|револют
+Ruby on Rails|руби он рейлс
+Runway|ранвей,ранвэй
+Rust|раст|руст|рост
+Rutube|рутуб,ру тьюб
+SCSS|эс си эс эс
+SDK|эс ди кей,сдк
+SMTP|эс эм ти пи
+SQL|эс кью эл,сиквел,эс кю эль
+SQLAlchemy|эс кью эл алхими,sqlalchemy
+SQLite|эс кью лайт,сиквел лайт,скюлайт
+SSH|эс эс эйч
+SSL|эс эс эл
+SSO|эс эс оу
+SVG|эс ви джи
+SWC|эс дабл ю си
+Safari||сафари
+Salesforce|сейлсфорс,сейлзфорс
+Samsung|самсунг
+Sanity|санити
+Sass|сасс,сass
+SciPy|сайпай
+Seedance|сиданс
+Selenium|селениум
+SendGrid|сендгрид
+Sentry|сентри
+Sequelize|сиквелайз
+SharePoint|шеапоинт,шэрпойнт
+Shopify|шопифай,шопифа
+Skillshare|скиллшер
+Skype|скайп
+Slack|слэк,слак,слек,слэй|слей|слаб
+Slack Connect|слэк коннект
+Snapchat|снапчат
+Solidity|солидити
+Sonnet|соннет|сонет
+Sony|сони
+Sourcegraph|сорсграф,соурсграф
+Sourcetree|сорстри
+SpaceX|спейс икс,спейсикс
+Spotify|спотифай,спотифай,спотифи
+Spring Boot|спринг бут
+Squarespace|скверспейс,сквер спейс
+Stable Diffusion|стейбл дифижн,стейбл дифьюжн
+Stack Overflow|стак оверфлоу,стек оверфлоу,стак оверфло
+Steam||стим
+Storybook|сторибук,стори бук
+Strapi|страпи
+Stripe|страйп
+Sublime|саблайм,саблайн
+Sublime Text|саблайм текст,саблайн текст
+Substack|сабстек,сабстак
+Suno|суно
+Supabase|супабейс,супа бейс,супабэйс
+Superwhisper|супервиспер,супер уиспер,супервиспер
+SurveyMonkey|сервеймонки
+Svelte|свелт,сфелт
+SvelteKit|свелткит,свелт кит
+Swagger|сваггер,свагер
+Swift|свифт
+SwiftUI|свифт ю ай,свифт уи
+Symfony|симфони
+Synthesia|синтезия,синтеша
+TCP|ти си пи
+Tabnine|табнайн,таб найн
+Tailwind|тейлвинд,тэйлвинд,тейл винд
+Tailwind CSS|тейлвинд си эс эс
+Tauri|таури,таури
+Teams|тимс,тимз
+Telegram|телеграм,телеграма
+TensorFlow|тензорфлоу,тенсорфлоу,тензор флоу
+Terraform|терраформ
+Tesla|тесла
+Three.js|сри джей эс,три джей эс,фри джей эс
+TickTick|тиктик
+TikTok|тикток
+Tinkoff|тинькофф,тинкофф
+Todoist|тудуист,тодуист,туду ист,тдист
+TradingView|трейдингвью,трейдинг вью
+Traefik|трефик
+Trello|трелло
+Turbopack|турбопак,турбо пак
+Twitch|твич
+Twitter|твиттер,твитер
+TypeScript|тайпскрипт,тайп скрипт,тайпскрипт
+Typeform|тайпформ
+UDP|ю ди пи
+URL|урл,ю ар эл
+Ubuntu|убунту,убунта
+Udemy|юдеми,удеми
+Unreal|анрил,анриал
+Unreal Engine|анрил энджин,анриал энджин,анрил
+Upwork|апворк,ап ворк,упворк,опурк
+VK|вэ ка,вконтакте
+VPN|ви пи эн,впн
+VS Code|ви эс код,вс код
+Vagrant|вагрант
+Vercel|версель,версел,верцель
+Viber|вайбер,вайбр
+Visual Studio|визуал студио,вижуал студио
+Visual Studio Code|визуал студио код,вижуал студио код,visual studio код,вижуал студия код
+Vitest|вайтест,витест
+Voxly|воксли,вокс ли,воксли,аксли
+Vue|вью js
+Vue.js|вью джей эс
+Vultr|вултр
+WASM|васм,восм
+WSL|всл
+Web3|веб три
+WebAssembly|веб ассембли,васам
+WebGL|веб джи эл
+WebRTC|веб эр ти си
+WebSocket|вебсокет,веб сокет
+WebStorm|вебсторм,веб сторм
+Webflow|вебфлоу,веб флоу
+Webpack|вебпак
+WhatsApp|ватсап,вотсап,вацап,ватс ап
+Whimsical|вимсикал
+Whisper|виспер,уиспер
+Wikimedia|викимедиа
+Wikipedia|википедия,википедии
+Wildberries|вайлдберриз,вайлд берриз
+Windows|виндовс,уиндоус
+Windsurf|виндсерф,винд серф,винсерф,виндсёрф,вин серф
+Wispr Flow|виспр флоу,виспер флоу,виспрфлоу,виснер флоу
+Wix|викс,уикс
+WooCommerce|ву коммерс,woo commerce
+Word||ворд
+WordPress|вордпресс,ворд пресс,вордпрес
+XML|икс эм эл
+Xbox|иксбокс
+Xcode|хкод
+YAML|ямл,ямэл
+Yandex|яндекс,яндексе,яндекса
+YouTube|ютуб,ютьюб,ютюб,ю туб
+YouTube Music|ютуб мьюзик
+Zapier|запиер,зэпиер,зепир
+Zendesk|зендеск
+Zoom|зум
+Zoom Meetings|зум митинги
+Zsh|зи шэлл,зэд шэлл
+Zustand|зустанд,цустанд
+eBay|ибей
+edX|эд икс
+esbuild|эсбилд,избилд
+freeCodeCamp|фри код кемп,фри код камп
+gRPC|джи ар пи си,грпс
+iCloud|айклауд,ай клоуд
+iOS|иос
+iTerm2|айтерм два
+jQuery|джейквери,джеквери,джиквери
+macOS|макос
+n8n|эн восемь эн,н8н,эн эйт эн,н восемь н,н восемь
+npm|эн пи эм,нпм,npm
+npm install|эн пи эм инсталл,нпм инсталл
+npx|эн пи икс,нпкс
+pnpm|пи эн пи эм,пнпм
+pull request|пул реквест,пулл реквест,пулреквест,пул-реквест
+pytest|пайтест
+tRPC|ти ар пи си,трпс
+v0|ви ноль,вэ ноль,ви зеро
+webhook|вебхук,веб хук,вибхук
+yarn|ярн,йарн

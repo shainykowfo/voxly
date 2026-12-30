@@ -49,7 +49,7 @@ pub static ENTER_GRAB: AtomicBool = AtomicBool::new(false);
 /// Запись сочетания для настроек.
 pub static CAPTURE: AtomicBool = AtomicBool::new(false);
 /// Сколько ждём сочетание в настройках, прежде чем запись отменится сама.
-const CAPTURE_TIMEOUT_MS: u64 = 8000;
+const CAPTURE_TIMEOUT_MS: u64 = 15_000;
 /// Номер последней записи сочетания: старый таймер её не отменит.
 static CAPTURE_GEN: AtomicU64 = AtomicU64::new(0);
 /// Сколько раз человек сам печатал или кликал: по нему видно, что курсор остался там, куда вставили текст.
@@ -181,7 +181,35 @@ const NAMES: &[(&str, u16)] = &[
     ("\\", VK_OEM_5),
     ("]", VK_OEM_6),
     ("'", VK_OEM_7),
+    ("<", 226),
+    ("NumStar", 106),
+    ("NumPlus", 107),
+    ("NumMinus", 109),
+    ("NumDot", 110),
+    ("NumSlash", 111),
+    ("MiddleMouse", VK_MBUTTON),
+    ("Mouse4", VK_XBUTTON1),
+    ("Mouse5", VK_XBUTTON2),
+    ("Mute", 173),
+    ("VolumeDown", 174),
+    ("VolumeUp", 175),
+    ("NextTrack", 176),
+    ("PreviousTrack", 177),
+    ("StopMedia", 178),
+    ("PlayPause", 179),
 ];
+
+/// Клавиши, которыми печатают и двигают курсор: в одиночку они сработали бы при наборе текста.
+fn typing_key(vk: u16) -> bool {
+    matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 96..=111 | 186..=192 | 219..=223 | 226 | VK_LEFT..=VK_DOWN)
+        || [VK_SPACE, VK_RETURN, VK_TAB, VK_BACK, VK_DELETE, VK_ESCAPE].contains(&vk)
+}
+
+/// Назначена ли кнопка мыши (перехватываем только назначенные).
+#[cfg(windows)]
+pub fn bound(vk: u16) -> bool {
+    BINDINGS.lock().unwrap().iter().any(|(_, b)| b.trigger == Some(vk))
+}
 
 pub fn is_modifier(vk: u16) -> bool {
     matches!(vk, VK_LCONTROL | VK_RCONTROL | VK_CONTROL | VK_LMENU | VK_RMENU | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_SHIFT | VK_LWIN | VK_RWIN)
@@ -273,14 +301,13 @@ pub fn combo_name(keys: &[u16]) -> String {
 }
 
 /// Глобальное сочетание не должно срабатывать при обычном наборе текста:
-/// одиночная буква/цифра/пробел/Enter без модификатора запрещены (0.3: «R» и «K» открывали окна).
-/// Можно: один или несколько модификаторов (RAlt, LCtrl+LWin), модификатор + клавиша, F1–F24, Pause, ScrollLock.
+/// буква/цифра/пробел/Enter/стрелки сами по себе или с Shift запрещены (0.3: «R» и «K» открывали окна).
+/// Можно всё остальное: модификаторы (RAlt, LCtrl+LWin), модификатор + клавиша, F1–F24, Insert, Home, CapsLock, кнопки мыши.
 pub fn safe_combo(s: &str) -> bool {
     let Some(b) = parse(s) else { return false };
     match b.trigger {
         None => true,
-        Some(_) if !b.mods.is_empty() => true,
-        Some(vk) => (VK_F1..=VK_F24).contains(&vk) || vk == VK_PAUSE || vk == VK_SCROLL,
+        Some(vk) => !typing_key(vk) || b.mods.iter().any(|m| !matches!(*m, VK_LSHIFT | VK_RSHIFT | VK_SHIFT)),
     }
 }
 
@@ -544,6 +571,13 @@ mod tests {
         let _g = setup();
         assert!(safe_combo("RAlt") && safe_combo("LCtrl+LWin") && safe_combo("RAlt+Space") && safe_combo("F8") && safe_combo("Ctrl+Shift+V"));
         assert!(!safe_combo("R") && !safe_combo("K") && !safe_combo("Space") && !safe_combo("Enter") && !safe_combo("1") && !safe_combo(""));
+        // не печатающие клавиши и кнопки мыши можно назначить одним нажатием
+        for k in ["Insert", "Home", "PageDown", "CapsLock", "PrintScreen", "Menu", "Mouse4", "MiddleMouse", "PlayPause", "VK200"] {
+            assert!(safe_combo(k), "{k}");
+        }
+        for k in ["Up", "Delete", "`", "<", "Num5", "NumPlus", "Shift+K", "LShift+RShift+A", "Esc"] {
+            assert!(!safe_combo(k), "{k}");
+        }
         set_bindings(vec![(Action::Dictate, "RAlt".into()), (Action::HandsFree, "RAlt+Space".into()), (Action::PasteLast, "Ctrl+Shift+V".into())]);
         // RAlt: down/up
         handle(VK_RMENU, 0, true);

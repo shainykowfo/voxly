@@ -13,6 +13,7 @@
     --muted: #8e8f92;
     --accent: #7cf0a6;
     --danger: #ff5f57;
+    --warn: #e8b33a;
     --ease: cubic-bezier(.4, 0, .2, 1);
     --spring: cubic-bezier(.25, 1, .5, 1);
   }
@@ -54,6 +55,10 @@
   .done .check, .done .msg:not(:empty) { display: block; }
   .err .dot, .err .msg, .info .dot, .info .msg { display: block; }
   .info .dot { background: var(--muted); }
+  /* запись с предупреждением («No sound from the microphone»): вместо волны — знак и текст */
+  .pill.warn .logo, .pill.warn .wave, .pill.warn .time, .pill.warn .check { display: none; }
+  .pill.warn .dot, .pill.warn .msg { display: block; }
+  .pill.warn .dot { background: var(--warn); }
 
   @media (prefers-reduced-motion: reduce) {
     .pill { transition: opacity .15s linear; transform: none; }
@@ -138,6 +143,7 @@
     const { state: next, msg = "", sound = false } = e.payload;
     const prev = state;
     state = next;
+    const warn = msg !== "" && (next === "rec" || next === "hands");
     if (sound) {
       if (next === "rec" && prev !== "rec") tone([587, 880]);
       else if (next === "proc") tone([880, 659], 0.06);
@@ -150,7 +156,7 @@
     if (next === "hands") { tick(); timer = setInterval(tick, 250); }
     if (next !== "rec" && next !== "hands") bars.forEach((el) => (el.style.height = ""));
     if (next === "idle") { hist.fill(0); smooth = 0; }
-    pill.className = "pill " + next + (gone ? "" : " on");
+    pill.className = "pill " + next + (warn ? " warn" : "") + (gone ? "" : " on");
     msgEl.textContent = msg;
     fit();
     if (gone) { void pill.offsetWidth; pill.classList.add("on"); }

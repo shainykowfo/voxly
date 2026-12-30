@@ -4,7 +4,7 @@
 
 Dictation for Windows and macOS. Hold a key, speak, and finished text appears in the app you are using: with commas, without "uh", and laid out as a letter when it is one.
 
-**[Download](https://github.com/shainykowfo/voxly/releases/latest)** · Windows 10/11 · macOS 11 or newer · free, MIT · needs a free [Groq API key](https://console.groq.com/keys)
+**[Download](https://github.com/shainykowfo/voxly/releases/latest)** · Windows 10/11 · macOS 11 or newer · free, MIT · works offline for Russian and English, other languages need a free [Groq API key](https://console.groq.com/keys)
 
 ## What it does with your words
 
@@ -19,6 +19,8 @@ Dictation for Windows and macOS. Hold a key, speak, and finished text appears in
 - **It keeps your meaning.** The result is compared with what you said. If words went missing or something was added, Voxly uses the plain transcript with light fixes instead.
 - **It fits the app.** Short in chats, full sentences in email, exact terms in code editors. You can edit the styles.
 - **It learns your words.** Fix a name in the history, and Voxly offers to write it that way from now on. Snippets insert whole blocks of text.
+- **It listens on your own computer.** Russian and English are recognized by the open [GigaAM v4](https://github.com/salute-developers/GigaAM) model: no daily limit, no internet, less than half the mistakes of Whisper large v3 on our Russian recordings.
+- **It mixes languages.** A German or English phrase inside Russian speech is heard separately and stays in its own language.
 - **It copes with pauses.** Think for ten seconds in the middle of a sentence: long silence is taken out before recognition, and a part that was skipped is heard again.
 - **It does not lose a recording.** If the internet or the free limit is gone, the audio stays on your computer and you can try again later.
 
@@ -34,6 +36,7 @@ Dictation for Windows and macOS. Hold a key, speak, and finished text appears in
 | Double-tap `Right Alt` | Hands-free until the next tap or `Enter` |
 | `Right Alt` + `Space` | Hands-free with one press |
 | `Esc` | Cancel |
+| Say "press enter" at the end | Paste and send |
 
 Prefer one key for everything? In Settings → Shortcuts, set Hands-free to **Same key as Dictate**: tap to start, tap again to finish, or hold and talk.
 
@@ -45,7 +48,7 @@ On a Mac, `Alt` is `Option`. All keys can be changed in Settings.
 
 **macOS.** Open `…-macos-universal.dmg` and drag the app to Applications. The app is not notarized by Apple, so the first start is blocked. Open **System Settings → Privacy & Security** and choose **Open Anyway**. Then allow the microphone and turn on Voxly under **Accessibility**: without it, macOS lets no app notice a global shortcut or paste text.
 
-Then create a free key at [console.groq.com/keys](https://console.groq.com/keys) and paste it on the first screen. Groq's free plan allows about 100 requests a day for each model. Voxly uses two models for speech and three for text, switches between them, and shows what is left in **Settings → Groq**.
+On the first screen, download the speech model (167 MB, Russian and English), add a free key from [console.groq.com/keys](https://console.groq.com/keys), or do both. Both together work best: Groq adds the other languages, unfamiliar names and tidying up of long texts. Groq's free plan allows about 100 requests a day for each model. Voxly uses two models for speech and three for text, switches between them, and shows what is left in **Settings → Groq**.
 
 Voxly watches the keyboard to detect its hotkey, and it types text into other programs. Some antivirus products flag unsigned programs that do this. If that worries you, read the code and build it yourself.
 
@@ -59,10 +62,12 @@ The voice agent, "Edit with voice" and the extensions from 0.3 are gone since 0.
 
 ## Privacy
 
-- Your recording goes to Groq to be turned into text. If "Fix punctuation and wording" is on, the text and your word list go to Groq too.
+- With the speech model installed, Russian and English are recognized on your computer. If there is also a Groq key, the recording goes to Groq too, to check names and other languages. Remove the key, and no recording leaves your computer.
+- Without the model, your recording goes to Groq to be turned into text. If "Fix punctuation and wording" is on, the text and your word list go to Groq too.
 - The key is stored in Windows Credential Manager or the macOS Keychain.
 - History stays on your computer. You can switch it off or set how long it is kept. Recordings are kept only if you turn that on, or when a dictation failed and you may want to retry it.
-- There is no account, no Voxly server and no telemetry. The update check only asks GitHub for the latest version.
+- To continue your text, Voxly reads up to 40 characters before the cursor. They stay in memory, are never sent or saved, and password fields are skipped. You can switch this off.
+- There is no account, no Voxly server and no telemetry. The update check and the model download only go to GitHub.
 - **Settings → Data and privacy → Delete everything** removes all of it, including the key.
 
 Do not dictate other people's personal data unless you are allowed to share it with Groq.

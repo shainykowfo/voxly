@@ -11,21 +11,61 @@ pub enum Shape {
 
 // ---------------- слова ----------------
 
-struct Tok<'a> {
+pub(crate) struct Tok<'a> {
     /// Байты начала и конца в исходной строке.
-    s: usize,
-    e: usize,
-    t: &'a str,
-    /// В нижнем регистре, ё → е.
-    low: String,
+    pub(crate) s: usize,
+    pub(crate) e: usize,
+    pub(crate) t: &'a str,
+    /// В нижнем регистре, ё → е. Если слово уже такое — занимает без копии.
+    pub(crate) low: std::borrow::Cow<'a, str>,
 }
 
-fn low(s: &str) -> String {
-    s.to_lowercase().replace('ё', "е")
+fn low(s: &str) -> std::borrow::Cow<'_, str> {
+    // быстрая проверка по байтам: ASCII-заглавные, кириллица А-Я/Ё и ё
+    let b = s.as_bytes();
+    let mut needs = false;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c < 128 {
+            if c.is_ascii_uppercase() {
+                needs = true;
+                break;
+            }
+            i += 1;
+        } else if c == 0xD0 || c == 0xD1 {
+            if i + 1 < b.len() {
+                let c2 = b[i + 1];
+                if (c == 0xD0 && (0x80..=0xAF).contains(&c2)) || (c == 0xD1 && c2 == 0x91) {
+                    needs = true;
+                    break;
+                }
+            }
+            i += 2;
+        } else {
+            if s[i..].chars().next().is_some_and(|ch| ch == 'ё' || ch == 'Ё' || ch.is_uppercase()) {
+                needs = true;
+                break;
+            }
+            i += s[i..].chars().next().map_or(1, |ch| ch.len_utf8());
+        }
+    }
+    if !needs {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == 'ё' || c == 'Ё' {
+            out.push('е');
+        } else {
+            out.extend(c.to_lowercase());
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
-fn toks(text: &str) -> Vec<Tok<'_>> {
-    let mut out = vec![];
+pub(crate) fn toks(text: &str) -> Vec<Tok<'_>> {
+    let mut out = Vec::with_capacity(text.len() / 4 + 4);
     let mut start = None;
     let word = |c: char| c.is_alphanumeric() || c == '\u{301}';
     let mut it = text.char_indices().peekable();
@@ -43,7 +83,7 @@ fn toks(text: &str) -> Vec<Tok<'_>> {
     out
 }
 
-fn capital(w: &str) -> bool {
+pub(crate) fn capital(w: &str) -> bool {
     w.chars().next().is_some_and(|c| c.is_uppercase())
 }
 
@@ -58,7 +98,7 @@ fn uncap(w: &str) -> String {
 }
 
 /// Начало предложения: перед байтом at нет текста или стоит конец предложения.
-fn sentence_start(text: &str, at: usize) -> bool {
+pub(crate) fn sentence_start(text: &str, at: usize) -> bool {
     text[..at].trim_end_matches([' ', '\t', '"', '«', '„', '—', '–', '-']).chars().next_back().is_none_or(|c| matches!(c, '.' | '!' | '?' | '…' | '\n' | ':'))
 }
 
@@ -69,7 +109,7 @@ fn phrase_at(t: &[Tok], i: usize, phrase: &str) -> Option<usize> {
         let tok = t.get(i + n)?;
         let ok = match w.strip_suffix('*') {
             Some(p) => tok.low.starts_with(p),
-            None => tok.low == w,
+            None => tok.low.as_ref() == w,
         };
         if !ok {
             return None;
@@ -83,7 +123,7 @@ fn phrase_at(t: &[Tok], i: usize, phrase: &str) -> Option<usize> {
 
 /// «грюссе», «грюзе», «грюси» — это всегда Grüße. «груз», «грызь» — только в конце письма.
 fn gruss(t: &[Tok], i: usize, loose: bool) -> usize {
-    let Some(w) = t.get(i).map(|x| x.low.as_str()) else { return 0 };
+    let Some(w) = t.get(i).map(|x| x.low.as_ref()) else { return 0 };
     let c: Vec<char> = w.chars().take(4).collect();
     let short = w.chars().count() <= 8;
     let strict = matches!(c[..], ['г', 'р', 'ю', 'с' | 'з', ..] | ['g', 'r', 'ü' | 'u', 'ß' | 's', ..]);
@@ -91,7 +131,7 @@ fn gruss(t: &[Tok], i: usize, loose: bool) -> usize {
         return 1;
     }
     // «грю се»
-    if w == "грю" && t.get(i + 1).is_some_and(|n| ["се", "си", "ссе", "зе", "сэ"].contains(&n.low.as_str())) {
+    if w == "грю" && t.get(i + 1).is_some_and(|n| ["се", "си", "ссе", "зе", "сэ"].contains(&n.low.as_ref())) {
         return 2;
     }
     0
@@ -106,7 +146,7 @@ const FREUNDLICH: &[&str] = &["фройн*", "фроин*", "фрайн*", "фр
 
 /// Иностранная фраза с позиции i: сколько слов заменить и на что.
 fn foreign(text: &str, t: &[Tok], i: usize, de: bool, en: bool, letter: bool) -> Option<(usize, &'static str)> {
-    let w = t[i].low.as_str();
+    let w = t[i].low.as_ref();
     if de {
         // неоднозначные слова («либо груз») исправляем только в конце, с новой фразы или в письме
         // и только если дальше ничего нет или стоит имя
@@ -114,7 +154,7 @@ fn foreign(text: &str, t: &[Tok], i: usize, de: bool, en: bool, letter: bool) ->
             let rest = &t[(i + n).min(t.len())..];
             rest.len() <= 3 && rest.iter().all(|x| capital(x.t))
         };
-        let alone = t.iter().filter(|x| x.low == w).count() == 1;
+        let alone = t.iter().filter(|x| x.low.as_ref() == w).count() == 1;
         let loose = |n: usize| signed(n) && alone && (letter || sentence_start(text, t[i].s));
         for (set, out) in [(LIEBE, "Liebe Grüße"), (VIELE, "Viele Grüße"), (BESTE, "Beste Grüße"), (HERZLICHE, "Herzliche Grüße"), (SCHOENE, "Schöne Grüße")] {
             if set.contains(&w) {
@@ -265,11 +305,11 @@ fn greeting(text: &str) -> Option<Greeting> {
         let mut k = n;
         while k < t.len() && k < n + 6 && t[k].s < eol {
             let w = &t[k];
-            if !(capital(w.t) || ADDRESS.contains(&w.low.as_str())) || STARTERS.contains(&w.low.as_str()) && w.low != "alle" {
+            if !(capital(w.t) || ADDRESS.contains(&w.low.as_ref())) || STARTERS.contains(&w.low.as_ref()) && w.low.as_ref() != "alle" {
                 break;
             }
             last = k;
-            if k + 1 < t.len() && !matches!(between(k, k + 1), "" | ".") || (k + 1 < t.len() && between(k, k + 1) == "." && !TITLES.contains(&w.low.as_str())) {
+            if k + 1 < t.len() && !matches!(between(k, k + 1), "" | ".") || (k + 1 < t.len() && between(k, k + 1) == "." && !TITLES.contains(&w.low.as_ref())) {
                 break;
             }
             k += 1;
@@ -278,7 +318,7 @@ fn greeting(text: &str) -> Option<Greeting> {
         let stop = text[t[last].e..].trim_start_matches([' ']).chars().next();
         if last >= n && !matches!(stop, None | Some(',' | '.' | '!' | ':' | '\n' | '—' | '–' | '-' | ';')) && last > n {
             let mut keep = n;
-            while keep < last && (TITLES.contains(&t[keep].low.as_str()) || ADDRESS.contains(&t[keep].low.as_str()) || t[keep + 1].low.ends_with("вич") || t[keep + 1].low.ends_with("вна")) {
+            while keep < last && (TITLES.contains(&t[keep].low.as_ref()) || ADDRESS.contains(&t[keep].low.as_ref()) || t[keep + 1].low.ends_with("вич") || t[keep + 1].low.ends_with("вна")) {
                 keep += 1;
             }
             last = keep;
@@ -296,7 +336,7 @@ fn greeting(text: &str) -> Option<Greeting> {
     let rest = &text[t[last].e..];
     let end = text.len() - rest.trim_start_matches([' ', ',', '.', '!', ':', ';', '—', '–', '-', '\n', '\r', '\t']).len();
     // «Hallo Frau Weber» — уже не болтовня, хотя «Hallo» само по себе разговорное
-    let formal = formal || named && TITLES.contains(&t[n].low.as_str());
+    let formal = formal || named && TITLES.contains(&t[n].low.as_ref());
     Some(Greeting { end, line: cap(&line), formal, named })
 }
 
@@ -368,7 +408,7 @@ fn closing(text: &str) -> Option<Closing> {
             let after = &t[i + n..];
             let starts = sentence_start(text, t[i].s) || text[..t[i].s].trim_end().ends_with([',', ';', '—', '–']);
             // после фразы — только имя: с большой буквы и без новых предложений
-            let named = !after.is_empty() && after.len() <= 4 && capital(after[0].t) && !STARTERS.contains(&after[0].low.as_str());
+            let named = !after.is_empty() && after.len() <= 4 && capital(after[0].t) && !STARTERS.contains(&after[0].low.as_ref());
             let tail = if after.is_empty() { "" } else { text[after[0].s..].trim_end_matches([' ', '.', ',', '!', '\n', ';']) };
             let one = !tail.contains(['?', '!', ':']) && !tail.contains(". ");
             if !(after.is_empty() && starts || named && one) || (!strong && !starts) {
@@ -406,7 +446,7 @@ pub fn shape(text: &str, style: &str) -> Shape {
 
 fn german(s: &str) -> bool {
     let t = toks(s);
-    let hits = t.iter().filter(|x| ["ich", "und", "die", "der", "das", "nicht", "mit", "für", "ist", "sie", "ihnen", "wir", "bitte", "ein", "eine", "zu", "den", "ob", "noch"].contains(&x.low.as_str())).count();
+    let hits = t.iter().filter(|x| ["ich", "und", "die", "der", "das", "nicht", "mit", "für", "ist", "sie", "ihnen", "wir", "bitte", "ein", "eine", "zu", "den", "ob", "noch"].contains(&x.low.as_ref())).count();
     hits * 8 >= t.len().max(1) || s.contains(['ä', 'ö', 'ü', 'ß'])
 }
 
@@ -424,13 +464,13 @@ fn body_start(body: &str) -> String {
     let shouted = w.t.chars().filter(|c| c.is_alphabetic()).count() > 1 && w.t.chars().all(|c| !c.is_lowercase());
     let first = if cyrillic(body) {
         // «Вы» и «Ваш» в письме — вежливая форма, аббревиатуры не трогаем
-        if shouted || !cyrillic(w.t) || ["вы", "вас", "вам", "вами", "ваш", "ваша", "ваше", "ваши", "вашу", "вашем", "вашего", "вашей"].contains(&w.low.as_str()) {
+        if shouted || !cyrillic(w.t) || ["вы", "вас", "вам", "вами", "ваш", "ваша", "ваше", "ваши", "вашу", "вашем", "вашего", "вашей"].contains(&w.low.as_ref()) {
             w.t.to_string()
         } else {
             uncap(w.t)
         }
     } else if german(body) {
-        if STARTERS.contains(&w.low.as_str()) && !["sie", "ihr", "ihre", "ihnen"].contains(&w.low.as_str()) {
+        if STARTERS.contains(&w.low.as_ref()) && !["sie", "ihr", "ihre", "ihnen"].contains(&w.low.as_ref()) {
             uncap(w.t)
         } else {
             w.t.to_string()
@@ -466,7 +506,7 @@ pub fn letter(text: &str) -> String {
 
 // ---------------- нужна ли модель ----------------
 
-const HESITATION: &[&str] = &["э", "ээ", "эээ", "эм", "эмм", "эмэм", "мм", "ммм", "um", "uh", "uhm", "erm", "äh", "ähm", "hm", "hmm"];
+const HESITATION: &[&str] = &["э", "ээ", "эээ", "э-э", "э-э-э", "эм", "эмм", "э-эм", "эмэм", "мм", "ммм", "м-м", "мм-м", "um", "uh", "uhm", "erm", "äh", "ähm", "hm", "hmm"];
 const FILLER: &[&str] = &["короче", "типа", "как бы", "в смысле", "так сказать", "это самое", "ну", "sozusagen", "halt", "quasi", "you know", "i mean", "kind of", "sort of"];
 const BACKTRACK: &[&str] = &["точнее", "вернее", "то есть нет", "нет не", "ой нет", "отставить", "nein", "quatsch", "ich meine", "beziehungsweise", "no wait", "scratch that", "i mean", "sorry", "actually no"];
 const COUNTING: &[&str] = &["первое", "второе", "третье", "во-первых", "во-вторых", "в-третьих", "пункт", "erstens", "zweitens", "drittens", "firstly", "secondly", "thirdly", "first", "second", "third"];
@@ -490,30 +530,25 @@ fn longest_run(text: &str) -> u64 {
     text.split([',', '.', '!', '?', ';', ':', '\n', '—', '–', '(', ')', '…']).map(count_words).max().unwrap_or(0)
 }
 
-fn repeats(t: &[Tok]) -> bool {
-    t.windows(2).any(|w| w[0].low == w[1].low && !DOUBLES.contains(&w[0].low.as_str()) && !w[0].low.chars().all(|c| c.is_numeric()))
-}
-
 /// Повторы, которые говорят намеренно.
 const DOUBLES: &[&str] = &["да", "нет", "очень", "ну", "так", "ха", "very", "no", "yes", "ja", "nein", "sehr", "die", "das", "der", "that", "had", "bye", "пока", "давай", "еле", "чуть", "вот"];
 
-/// Стоит ли звать модель. Чистую короткую фразу Whisper уже записал как надо: без модели она появляется быстрее.
+/// Стоит ли звать модель. Вызывается на тексте после правил: звать, если это письмо,
+/// осталась неразобранная поправка, есть кусок длиннее 25 слов без знаков или больше 60 слов.
 /// thrifty — дневной запас запросов на исходе, тратим только там, где без модели будет плохо.
-pub fn needs_model(raw: &str, shape: Shape, thrifty: bool) -> bool {
-    let words = count_words(raw);
+pub fn needs_model(clean: &str, shape: Shape, thrifty: bool) -> bool {
+    let words = count_words(clean);
     if words < 3 {
         return false;
     }
-    let t = toks(raw);
-    let dirty = says(&t, HESITATION)
-        || says(&t, FILLER)
-        || says(&t, BACKTRACK)
-        || says(&t, COUNTING)
-        || LAYOUT.iter().any(|(p, _)| says(&t, &[p]))
-        || repeats(&t)
-        || longest_run(raw) > 14
-        || (words >= 4 && !raw.trim_end().ends_with(['.', '!', '?', '…', ':', ')', '"', '»']));
-    shape == Shape::Letter || dirty || (!thrifty && words > 12)
+    if shape == Shape::Letter {
+        return true;
+    }
+    let unresolved = crate::edits::has_correction(clean);
+    if thrifty {
+        return unresolved;
+    }
+    unresolved || longest_run(clean) > 25 || words > 60
 }
 
 // ---------------- задание модели ----------------
@@ -595,7 +630,7 @@ pub fn answer_tokens(raw: &str) -> u32 {
 fn stems(s: &str) -> std::collections::HashSet<String> {
     toks(s)
         .iter()
-        .filter(|t| t.low.chars().count() > 2 && !HESITATION.contains(&t.low.as_str()) && !FILLER.contains(&t.low.as_str()) && !BACKTRACK.contains(&t.low.as_str()) && !COUNTING.contains(&t.low.as_str()))
+        .filter(|t| t.low.chars().count() > 2 && !HESITATION.contains(&t.low.as_ref()) && !FILLER.contains(&t.low.as_ref()) && !BACKTRACK.contains(&t.low.as_ref()) && !COUNTING.contains(&t.low.as_ref()))
         .map(|t| t.low.chars().take(4).collect())
         .collect()
 }
@@ -632,32 +667,739 @@ pub fn plain_marks(s: &str) -> String {
 
 /// Сказанные вслух «новая строка» и «новый абзац», если они стоят отдельно, а не внутри фразы.
 fn layout_words(s: &str) -> String {
+    const HINTS: &[&str] = &[
+        "новая строка", "Новая строка", "новой строки", "новый абзац", "Новый абзац", "нового абзаца", "neue zeile", "Neue Zeile", "neuer absatz", "Neuer Absatz",
+        "new line", "New line", "new paragraph", "New paragraph",
+    ];
+    if !HINTS.iter().any(|h| s.contains(h)) {
+        return s.to_string();
+    }
     let mut out = s.to_string();
-    for (p, to) in LAYOUT {
-        loop {
-            let t = toks(&out);
-            let hit = (0..t.len()).find_map(|i| {
-                let n = phrase_at(&t, i, p)?;
+    loop {
+        let t = toks(&out);
+        let mut hit: Option<(usize, usize, &str)> = None;
+        'search: for i in 0..t.len() {
+            if !["новая", "с", "новый", "neue", "neuer", "new"].contains(&t[i].low.as_ref()) {
+                continue;
+            }
+            for (p, to) in LAYOUT {
+                let Some(n) = phrase_at(&t, i, p) else { continue };
                 let (a, b) = (t[i].s, t[i + n - 1].e);
                 let left = out[..a].trim_end();
                 let right = out[b..].trim_start();
                 let free = (left.is_empty() || left.ends_with([',', '.', '!', '?', ':', ';'])) && (right.is_empty() || right.starts_with([',', '.', '!', '?', ':', ';']));
-                free.then(|| (left.trim_end_matches(',').len(), out.len() - right.trim_start_matches([',', '.', '!', ':', ';', ' ']).len()))
+                if free {
+                    hit = Some((left.trim_end_matches(',').len(), out.len() - right.trim_start_matches([',', '.', '!', ':', ';', ' ']).len(), to));
+                    break 'search;
+                }
+            }
+        }
+        let Some((a, b, to)) = hit else { break };
+        out = format!("{}{to}{}", &out[..a], cap(&out[b..]));
+    }
+    out
+}
+
+// ---------------- знаки голосом ----------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mark {
+    Comma,
+    Period,
+    Question,
+    Colon,
+    Dash,
+    Hyphen,
+}
+
+fn in_list(w: Option<&str>, list: &[&str]) -> bool {
+    w.is_some_and(|w| list.contains(&w))
+}
+
+fn prev_low<'a>(t: &'a [Tok], i: usize) -> Option<&'a str> {
+    if i == 0 {
+        None
+    } else {
+        Some(t[i - 1].low.as_ref())
+    }
+}
+
+fn next_low<'a>(t: &'a [Tok], i: usize, n: usize) -> Option<&'a str> {
+    t.get(i + n).map(|x| x.low.as_ref())
+}
+
+/// Расширения, которые пишут после «точка»: «Next точка js» → «Next.js», «voxly точка ком» → «voxly.com».
+const EXTS: &[&str] = &[
+    "com", "ru", "org", "net", "io", "info", "pro", "dev", "app", "ai", "me", "co", "tv", "uk", "de", "by", "su", "ua", "kz", "рф", "js", "jsx", "ts", "tsx", "py", "rs", "go", "md", "txt", "json",
+    "yaml", "yml", "toml", "html", "htm", "css", "scss", "sql", "sh", "bat", "cmd", "exe", "dll", "pdf", "png", "jpg", "jpeg", "gif", "svg", "zip", "tar", "gz", "wav", "mp3", "mp4", "mov", "log", "lock",
+    "csv", "xml", "ini", "cfg", "env", "vue", "php", "rb", "swift", "kt", "lua", "doc", "docx", "xls", "xlsx", "pptx",
+];
+
+fn ru_ext(w: &str) -> Option<&'static str> {
+    Some(match w {
+        "ком" => "com",
+        "ру" => "ru",
+        "орг" => "org",
+        "нет" => "net",
+        "ио" => "io",
+        "инфо" => "info",
+        "про" => "pro",
+        "рф" => "рф",
+        "де" => "de",
+        "бай" => "by",
+        _ => return None,
+    })
+}
+
+fn is_ext(w: &str) -> bool {
+    EXTS.contains(&w) || ru_ext(w).is_some()
+}
+
+/// «Next точка js», «voxly точка ком»: слово, «точка», расширение → слово.расширение.
+fn dot_joins(text: &str) -> String {
+    if !text.contains("точка") {
+        return text.to_string();
+    }
+    let t = toks(text);
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    let mut i = 0;
+    while i < t.len() {
+        if t[i].low.as_ref() == "точка" && i > 0 && i + 1 < t.len() {
+            let (prev, next) = (&t[i - 1], &t[i + 1]);
+            let prev_ok = prev.t.chars().next_back().is_some_and(|c| c.is_alphanumeric()) && prev.t.chars().any(|c| c.is_ascii_alphabetic());
+            let next_ok = next.t.chars().next().is_some_and(|c| c.is_alphanumeric());
+            let ext: Option<String> = ru_ext(next.low.as_ref()).map(str::to_string).or_else(|| {
+                if EXTS.contains(&next.low.as_ref()) || (next.t.chars().all(|c| c.is_ascii_alphabetic()) && next.t.chars().count() <= 4) {
+                    Some(next.low.to_string())
+                } else {
+                    None
+                }
             });
-            let Some((a, b)) = hit else { break };
-            out = format!("{}{to}{}", &out[..a], cap(&out[b..]));
+            if prev_ok && next_ok {
+                if let Some(ext) = ext {
+                    let gap = &text[prev.e..next.s];
+                    if !gap.contains(['.', '!', '?', '…', '\n']) {
+                        out.push_str(&text[pos..prev.e]);
+                        out.push('.');
+                        out.push_str(&ext);
+                        pos = next.e;
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// Голосовая команда пунктуации: слово — знак; обычные слова вроде «точка зрения» не трогаем.
+fn mark_command(text: &str, t: &[Tok], i: usize) -> Option<(usize, Mark)> {
+    let w = t[i].low.as_ref();
+    let prev = prev_low(t, i);
+    let next1 = next_low(t, i, 1);
+    // «Точка в конце предложения…», «Запятая разделяет…»: в начале фразы без знака после слова это подлежащее
+    if sentence_start(text, t[i].s) && next1.is_some() {
+        let bare = t.get(i + 1).is_some_and(|n| !text[t[i].e..n.s].contains([',', ';', ':', '.', '!', '?', '…', '—', '–']));
+        const MARKS: &[&str] = &["точка", "запятая", "двоеточие", "тире", "вопросительный", "punkt", "komma", "doppelpunkt", "gedankenstrich", "bindestrich", "fragezeichen", "period", "comma", "colon", "dash", "hyphen", "full", "stop", "question"];
+        if bare && !next1.is_some_and(|w| MARKS.contains(&w)) {
+            return None;
+        }
+    }
+
+    // русский
+    if w == "запятая" {
+        if in_list(next1, &["не", "нужна", "нужен", "тут", "здесь", "лишняя", "стоит", "ставится", "пропущена", "отсутствует", "разделяет", "отделяет", "обозначает", "соединяет"]) {
+            return None;
+        }
+        if in_list(prev, &["с", "со", "без", "до", "после", "перед", "над", "под", "про", "около", "вместо", "кроме", "лишняя", "эта", "та", "одна", "вторая", "первая", "каждая", "любая", "нет", "ни", "не", "а", "и", "но", "или", "нужна", "нужен", "нужно", "нужны", "поставил", "поставила", "поставили", "ставит", "ставлю", "ставится", "идет", "идёт", "стоит", "разделяет", "отделяет", "обозначает", "соединяет", "встречается", "встречаются", "называется", "означает"]) {
+            return None;
+        }
+        return Some((1, Mark::Comma));
+    }
+    if w == "точка" {
+        if is_ext(next1.unwrap_or("")) {
+            return None;
+        }
+        if in_list(next1, &["зрения", "отсчета", "кипения", "роста", "опоры", "обзора", "доступа", "продажи", "назначения", "входа", "выхода", "поворота", "возврата", "невозврата", "сбора", "старта", "финиша", "прицела", "удара", "приложения", "плана", "росы", "замерзания", "плавления", "экстремума", "минимума", "максимума", "перегиба", "разрыва", "не", "нужна", "нужен", "тут", "здесь", "лишняя", "стоит", "ставится", "разделяет", "отделяет", "обозначает", "соединяет", "завершает", "заканчивает"]) {
+            return None;
+        }
+        if in_list(prev, &["поставь", "поставьте", "поставить", "ставь", "ставьте", "ставить", "ставим", "поставлю", "поставил", "ставит", "ставится", "до", "в", "во", "на", "с", "со", "к", "ко", "по", "у", "из", "от", "около", "возле", "выше", "ниже", "левее", "правее", "жирную", "верхнюю", "нижнюю", "крайнюю", "болевую", "болевая", "болевой", "контрольную", "контрольная", "поворотную", "поворотная", "отправную", "отправная", "исходную", "исходная", "конечную", "конечная", "начальную", "начальная", "этой", "эту", "эта", "одной", "каждой", "любой", "не", "а", "и", "но", "или", "нужна", "нужен", "нужно", "нужны", "была", "был", "будет", "критическая", "переломная", "мертвая", "мёртвая", "высшая", "низшая", "торговая", "узловая", "идет", "идёт", "стоит", "разделяет", "отделяет", "обозначает", "соединяет", "завершает", "заканчивает", "встречается", "встречаются", "находится", "расположена", "расположен", "называется", "означает"]) {
+            return None;
+        }
+        return Some((1, Mark::Period));
+    }
+    if w == "двоеточие" {
+        if in_list(next1, &["не", "тут", "здесь", "лишнее", "ставится", "нужно", "стоит", "разделяет", "обозначает"]) {
+            return None;
+        }
+        if in_list(prev, &["поставь", "поставьте", "поставить", "поставил", "с", "со", "после", "перед", "до", "без", "не", "нужна", "нужен", "нужно", "нужны", "идет", "идёт", "стоит", "ставится", "разделяет", "обозначает", "встречается", "называется", "означает"]) {
+            return None;
+        }
+        return Some((1, Mark::Colon));
+    }
+    if w == "тире" {
+        if in_list(next1, &["не", "нужно", "надо", "тут", "здесь", "лишнее", "ставится", "это", "как", "вместо", "между", "разделяет", "обозначает"]) {
+            return None;
+        }
+        if in_list(prev, &["поставь", "поставьте", "поставить", "ставь", "ставьте", "вставь", "вставьте", "вставить", "нужно", "надо", "лишнее", "лишний", "авторское", "длинное", "короткое", "с", "со", "без", "не", "нужна", "нужен", "нужны", "идет", "идёт", "стоит", "ставится", "разделяет", "обозначает", "встречается", "называется", "означает"]) {
+            return None;
+        }
+        return Some((1, Mark::Dash));
+    }
+    if w == "вопросительный" && next1 == Some("знак") {
+        let after = next_low(t, i, 2);
+        if in_list(after, &["не", "нужен", "нужна", "тут", "здесь", "лишний", "ставится", "стоит"]) {
+            return None;
+        }
+        if in_list(prev, &["поставь", "поставьте", "поставить", "поставил", "поставила", "поставили", "надо", "нужно", "лишний", "с", "со", "без", "после", "перед", "вместо", "какой", "этот", "это", "такой", "ставить", "ставит", "не", "нужна", "нужен", "нужны"]) {
+            return None;
+        }
+        return Some((2, Mark::Question));
+    }
+    // немецкий
+    if w == "komma" {
+        if in_list(prev, &["mit", "ohne", "ein", "eine", "einem", "einen", "nach", "vor", "durch", "als", "kein", "keine", "das", "dieses", "der", "die", "den", "dem", "des", "kein", "keine", "keinen"]) || in_list(next1, &["fehlt", "falsch", "nicht", "weg"]) {
+            return None;
+        }
+        return Some((1, Mark::Comma));
+    }
+    if w == "punkt" {
+        if in_list(prev, &["der", "den", "dem", "des", "ein", "eine", "einen", "einem", "am", "im", "zum", "zur", "bis", "auf", "an", "und", "diesem", "diesen", "kritischen", "toten", "springenden", "springende", "wunden", "neuralgischen", "richtigen", "falschen", "letzten", "ersten", "hochsten", "tiefsten", "null"]) {
+            return None;
+        }
+        if in_list(next1, &["ist", "war", "zwolf", "zwoelf", "zwölf", "eins", "zwei", "drei", "vier", "funf", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf", "genau", "der", "die", "das", "ne", "null", "hundert"]) {
+            return None;
+        }
+        return Some((1, Mark::Period));
+    }
+    if w == "fragezeichen" {
+        if in_list(prev, &["ein", "eine", "einem", "einen", "mit", "ohne", "nach", "vor", "kein", "keine", "keinen", "der", "die", "das", "den", "dem", "des"]) || in_list(next1, &["fehlt", "nicht", "weg", "setzen"]) {
+            return None;
+        }
+        return Some((1, Mark::Question));
+    }
+    if w == "doppelpunkt" {
+        if in_list(prev, &["mit", "ohne", "nach", "vor", "ein", "einem", "einen", "kein", "keinen", "dieser", "der", "die", "das", "den", "dem", "des"]) {
+            return None;
+        }
+        return Some((1, Mark::Colon));
+    }
+    if w == "gedankenstrich" {
+        if in_list(prev, &["mit", "ohne", "ein", "einen", "einem", "als", "nach", "vor", "kein", "keinen", "der", "die", "das", "den", "dem", "des"]) || in_list(next1, &["fehlt", "nicht", "weg", "setzen"]) {
+            return None;
+        }
+        return Some((1, Mark::Dash));
+    }
+    if w == "bindestrich" {
+        if in_list(prev, &["mit", "ohne", "ein", "einen", "einem", "als", "nach", "vor", "kein", "keinen", "der", "die", "das", "den", "dem", "des"]) {
+            return None;
+        }
+        return Some((1, Mark::Hyphen));
+    }
+    // английский
+    if w == "comma" {
+        if in_list(prev, &["a", "an", "the", "this", "that", "my", "your", "his", "her", "its", "our", "their", "no", "any", "every", "some", "one", "with", "without", "after", "before", "by", "in", "of", "on", "add", "missing", "extra", "put"]) || in_list(next1, &["splice", "separated", "missing"]) {
+            return None;
+        }
+        return Some((1, Mark::Comma));
+    }
+    if w == "period" {
+        if in_list(prev, &["a", "an", "the", "this", "that", "my", "your", "his", "her", "its", "our", "their", "every", "some", "any", "no", "one", "long", "short", "brief", "time", "school", "trial", "waiting", "transition", "probation", "billing", "reporting", "notice", "grace", "pay", "busy", "critical", "colonial", "same", "last", "next", "first", "second", "third", "fourth", "fifth"]) || in_list(next1, &["of", "in", "for", "when", "is", "was", "ended", "ends", "came", "after", "before", "during"]) {
+            return None;
+        }
+        return Some((1, Mark::Period));
+    }
+    if w == "full" && next1 == Some("stop") {
+        let after = next_low(t, i, 2);
+        if in_list(prev, &["a", "an", "the", "this", "that", "with", "without", "no", "any"]) || in_list(after, &["here", "there", "is", "was", "missing"]) {
+            return None;
+        }
+        return Some((2, Mark::Period));
+    }
+    if w == "question" && next1 == Some("mark") {
+        let after = next_low(t, i, 2);
+        if in_list(prev, &["a", "an", "the", "this", "that", "with", "without", "no", "any", "put", "add", "missing"]) || in_list(after, &["here", "there", "missing", "after", "is", "was", "means"]) {
+            return None;
+        }
+        return Some((2, Mark::Question));
+    }
+    if w == "colon" {
+        if in_list(prev, &["a", "an", "the", "my", "your", "his", "her", "its", "our", "their", "this", "that", "no", "any", "every", "some", "one", "with", "without", "after", "before", "in", "of", "on", "by", "add", "missing", "extra", "put", "through", "descending", "ascending", "sigmoid"]) || in_list(next1, &["cancer", "cleanse", "section", "part", "here", "there", "missing"]) {
+            return None;
+        }
+        return Some((1, Mark::Colon));
+    }
+    if w == "dash" {
+        if in_list(prev, &["a", "an", "the", "this", "that", "my", "your", "with", "without", "no", "any", "one", "some", "little", "quick", "mad", "em", "en"]) || in_list(next1, &["of", "here", "board"]) {
+            return None;
+        }
+        return Some((1, Mark::Dash));
+    }
+    if w == "hyphen" {
+        if in_list(prev, &["a", "an", "the", "with", "without", "no", "any", "add", "using", "use"]) {
+            return None;
+        }
+        return Some((1, Mark::Hyphen));
+    }
+    None
+}
+
+fn trim_end_into(out: &mut String, seg: &str, cuts: &[char]) {
+    let mut end = seg.len();
+    while end > 0 {
+        let c = seg[..end].chars().next_back().unwrap();
+        if cuts.contains(&c) {
+            end -= c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out.push_str(&seg[..end]);
+}
+
+fn skip_after(text: &str, mut e: usize, chars: &[char]) -> usize {
+    while e < text.len() {
+        let c = text[e..].chars().next().unwrap();
+        if chars.contains(&c) {
+            e += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    e
+}
+
+fn add_space_if_word(out: &mut String, text: &str, pos: usize) {
+    if let Some(c) = text[pos..].chars().next() {
+        if c.is_alphanumeric() || matches!(c, '«' | '“' | '„' | '"' | '(') {
+            out.push(' ');
+        }
+    }
+}
+
+/// Убрать пробелы перед знаками препинания и двойные пробелы.
+fn clean_spaces(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = false;
+    for c in s.chars() {
+        if c == ' ' {
+            if !prev_space {
+                out.push(' ');
+            }
+            prev_space = true;
+            continue;
+        }
+        if matches!(c, ',' | '.' | '!' | '?' | ':' | ';') && out.ends_with(' ') {
+            out.pop();
+        }
+        out.push(c);
+        prev_space = false;
+    }
+    out
+}
+
+/// Простые знаки голосом: запятая, точка, вопрос, двоеточие, тире.
+fn simple_marks(text: &str) -> String {
+    let t = toks(text);
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    let mut i = 0;
+    while i < t.len() {
+        let Some((n, mark)) = mark_command(text, &t, i) else {
+            i += 1;
+            continue;
+        };
+        let s = t[i].s;
+        let e = t[i + n - 1].e;
+        let seg = &text[pos..s];
+        if out.trim_end().is_empty() && seg.trim().is_empty() {
+            pos = skip_after(text, e, &[' ', ',', ';', ':', '—', '–', '-']);
+            i += n;
+            continue;
+        }
+        match mark {
+            Mark::Comma => {
+                trim_end_into(&mut out, seg, &[' ', '\t', ',', ';', '—', '–']);
+                if !out.ends_with([',', ':', ';']) {
+                    out.push(',');
+                }
+                pos = skip_after(text, e, &[' ', ',', ';']);
+                add_space_if_word(&mut out, text, pos);
+            }
+            Mark::Period => {
+                trim_end_into(&mut out, seg, &[' ', '\t', ',', ';', '—', '–']);
+                if !out.ends_with(['.', '!', '?', '…']) {
+                    out.push('.');
+                }
+                pos = skip_after(text, e, &[' ', ',', ';', '.']);
+                add_space_if_word(&mut out, text, pos);
+            }
+            Mark::Question => {
+                trim_end_into(&mut out, seg, &[' ', '\t', ',', ';', '.', '—', '–']);
+                if !out.ends_with(['?', '!']) {
+                    out.push('?');
+                }
+                pos = skip_after(text, e, &[' ', ',', ';', '?', '.', '!']);
+                add_space_if_word(&mut out, text, pos);
+            }
+            Mark::Colon => {
+                trim_end_into(&mut out, seg, &[' ', '\t', ',', ';', '.', '—', '–']);
+                if !out.ends_with(':') {
+                    out.push(':');
+                }
+                pos = skip_after(text, e, &[' ', ',', ';', ':', '.']);
+                add_space_if_word(&mut out, text, pos);
+            }
+            Mark::Dash => {
+                trim_end_into(&mut out, seg, &[' ', '\t', ',', ';', '—', '–', '-']);
+                if !out.is_empty() {
+                    out.push_str(" —");
+                }
+                pos = skip_after(text, e, &[' ', ',', ';', '—', '–']);
+                if text[pos..].chars().next().is_some_and(|c| c.is_alphanumeric() || matches!(c, '«' | '“' | '„' | '"' | '(')) {
+                    out.push(' ');
+                }
+            }
+            Mark::Hyphen => {
+                trim_end_into(&mut out, seg, &[' ', '\t', '—', '–', '-']);
+                if !out.is_empty() {
+                    out.push('-');
+                }
+                pos = skip_after(text, e, &[' ', '-']);
+            }
+        }
+        i += n;
+    }
+    out.push_str(&text[pos..]);
+    clean_spaces(&out)
+}
+
+// ---------------- кавычки и скобки голосом ----------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Wrap {
+    Quote,
+    Paren,
+}
+
+struct WrapCmd {
+    phrase: &'static str,
+    wrap: Wrap,
+    close: bool,
+    open: &'static str,
+    shut: &'static str,
+}
+
+const WRAPS: &[WrapCmd] = &[
+    WrapCmd { phrase: "в кавычках", wrap: Wrap::Quote, close: false, open: "«", shut: "»" },
+    WrapCmd { phrase: "открыть кавычки", wrap: Wrap::Quote, close: false, open: "«", shut: "»" },
+    WrapCmd { phrase: "открой кавычки", wrap: Wrap::Quote, close: false, open: "«", shut: "»" },
+    WrapCmd { phrase: "закрыть кавычки", wrap: Wrap::Quote, close: true, open: "«", shut: "»" },
+    WrapCmd { phrase: "закрой кавычки", wrap: Wrap::Quote, close: true, open: "«", shut: "»" },
+    WrapCmd { phrase: "in anführungszeichen", wrap: Wrap::Quote, close: false, open: "„", shut: "“" },
+    WrapCmd { phrase: "anführungszeichen auf", wrap: Wrap::Quote, close: false, open: "„", shut: "“" },
+    WrapCmd { phrase: "anführungszeichen zu", wrap: Wrap::Quote, close: true, open: "„", shut: "“" },
+    WrapCmd { phrase: "schließende anführungszeichen", wrap: Wrap::Quote, close: true, open: "„", shut: "“" },
+    WrapCmd { phrase: "schliessende anführungszeichen", wrap: Wrap::Quote, close: true, open: "„", shut: "“" },
+    WrapCmd { phrase: "in quotes", wrap: Wrap::Quote, close: false, open: "“", shut: "”" },
+    WrapCmd { phrase: "in quotation marks", wrap: Wrap::Quote, close: false, open: "“", shut: "”" },
+    WrapCmd { phrase: "open quote", wrap: Wrap::Quote, close: false, open: "“", shut: "”" },
+    WrapCmd { phrase: "open quotes", wrap: Wrap::Quote, close: false, open: "“", shut: "”" },
+    WrapCmd { phrase: "close quote", wrap: Wrap::Quote, close: true, open: "“", shut: "”" },
+    WrapCmd { phrase: "close quotes", wrap: Wrap::Quote, close: true, open: "“", shut: "”" },
+    WrapCmd { phrase: "end quote", wrap: Wrap::Quote, close: true, open: "“", shut: "”" },
+    WrapCmd { phrase: "unquote", wrap: Wrap::Quote, close: true, open: "“", shut: "”" },
+    WrapCmd { phrase: "в скобках", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "открыть скобки", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "открой скобки", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "закрыть скобки", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "закрой скобки", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "in klammern", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "klammer auf", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "klammern auf", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "klammer zu", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "klammern zu", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "schließende klammer", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "schliessende klammer", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "in parentheses", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "in brackets", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "in parens", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "open parentheses", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "open parenthesis", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "open bracket", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "open paren", wrap: Wrap::Paren, close: false, open: "(", shut: ")" },
+    WrapCmd { phrase: "close parentheses", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "close parenthesis", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "close paren", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "close bracket", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+    WrapCmd { phrase: "end parentheses", wrap: Wrap::Paren, close: true, open: "(", shut: ")" },
+];
+
+fn wrap_at(t: &[Tok], i: usize, close: bool) -> Option<(usize, Wrap, &'static str, &'static str)> {
+    let first = t.get(i)?.low.as_ref();
+    const OPEN_FIRST: &[&str] = &["в", "открыть", "открой", "in", "open", "klammer", "klammern"];
+    const CLOSE_FIRST: &[&str] = &["закрыть", "закрой", "anführungszeichen", "schließende", "schliessende", "close", "end", "unquote", "klammer", "klammern"];
+    let names = if close { CLOSE_FIRST } else { OPEN_FIRST };
+    if !names.contains(&first) {
+        return None;
+    }
+    for w in WRAPS {
+        if w.close != close || w.phrase.split(' ').next() != Some(first) {
+            continue;
+        }
+        let mut k = 0;
+        let mut ok = true;
+        for x in w.phrase.split(' ') {
+            match t.get(i + k) {
+                Some(tok) if tok.low.as_ref() == x => k += 1,
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            return Some((k, w.wrap, w.open, w.shut));
+        }
+    }
+    None
+}
+
+fn find_sentence_end(text: &str, from: usize) -> Option<usize> {
+    for (off, c) in text[from..].char_indices() {
+        let p = from + off;
+        match c {
+            '\n' => return Some(p),
+            '!' | '?' | '…' => {
+                let nxt = text[p + c.len_utf8()..].chars().next();
+                if !nxt.is_some_and(|n| n.is_alphanumeric()) {
+                    return Some(p);
+                }
+            }
+            '.' => {
+                let nxt = text[p + 1..].chars().next();
+                if nxt.is_none_or(|n| n.is_whitespace() || matches!(n, '"' | '»' | '“' | '”' | ')' | '…')) {
+                    return Some(p);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// «в кавычках …», «в скобках …» — до конца предложения или до явного закрытия.
+fn wrap_marks(text: &str) -> String {
+    let t = toks(text);
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    let mut i = 0;
+    while i < t.len() {
+        let Some((n, wrap, open, shut)) = wrap_at(&t, i, false) else {
+            i += 1;
+            continue;
+        };
+        let s = t[i].s;
+        let e = t[i + n - 1].e;
+        let after = skip_after(text, e, &[' ', ',', ':', ';']);
+        let has_content = text[after..].chars().next().is_some_and(|c| !matches!(c, '.' | '!' | '?' | ',' | ';' | ':' | ')' | '»' | '”' | '\n')) && t.get(i + n).is_some();
+        if !has_content {
+            i += 1;
+            continue;
+        }
+        // явное закрытие в этом же предложении
+        let mut close: Option<(usize, usize)> = None;
+        let mut k = i + n;
+        let mut prev_e = t[i + n - 1].e;
+        while k < t.len() {
+            if text[prev_e..t[k].s].contains(['.', '!', '?', '…', '\n']) {
+                break;
+            }
+            if let Some((cn, cw, ..)) = wrap_at(&t, k, true) {
+                if cw == wrap {
+                    close = Some((k, cn));
+                    break;
+                }
+            }
+            prev_e = t[k].e;
+            k += 1;
+        }
+        let seg = &text[pos..s];
+        let seg_trim = seg.trim_end_matches([' ', '\t', ',', ';', '—', '–']);
+        out.push_str(seg_trim);
+        if !seg_trim.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(open);
+        let cs = t[i + n].s;
+        if let Some((ci, cn)) = close {
+            let ce = t[ci].s;
+            if cs < ce {
+                out.push_str(text[cs..ce].trim_end_matches([' ', ',', ';']));
+            }
+            out.push_str(shut);
+            pos = skip_after(text, t[ci + cn - 1].e, &[' ']);
+            add_space_if_word(&mut out, text, pos);
+            i = ci + cn;
+            continue;
+        }
+        match find_sentence_end(text, cs) {
+            Some(p) => {
+                out.push_str(text[cs..p].trim_end_matches([' ', ',', ';']));
+                out.push_str(shut);
+                pos = p;
+                while i < t.len() && t[i].s < p {
+                    i += 1;
+                }
+            }
+            None => {
+                out.push_str(text[cs..].trim_end());
+                out.push_str(shut);
+                pos = text.len();
+                i = t.len();
+            }
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+// ---------------- абзацы длинной речи ----------------
+
+/// Дольше минуты речи — примерно сто слов.
+const LONG_SPEECH_WORDS: u64 = 100;
+
+/// Пустая строка между абзацами: только в длинной речи и только при явной смене темы.
+/// Фразы смены темы по первому слову: дальше проверяем только подходящие.
+fn topic_for(first: &str) -> &'static [&'static str] {
+    match first {
+        "теперь" => &["теперь про", "теперь о", "теперь насчет", "теперь давай", "теперь давайте"],
+        "а" => &["а теперь про", "а теперь о", "а теперь насчет"],
+        "перейдем" => &["перейдем к"],
+        "переходим" => &["переходим к"],
+        "дальше" => &["дальше про", "дальше о", "дальше насчет"],
+        "отдельно" => &["отдельно про", "отдельно о"],
+        "еще" | "ещё" => &["еще один вопрос", "еще вопрос", "еще про", "еще об", "ещё один вопрос", "ещё вопрос", "ещё про", "ещё об"],
+        "и" => &["и еще один вопрос", "и последнее", "и последний вопрос", "и еще про", "и еще об", "и ещё один вопрос", "и ещё про", "и ещё об"],
+        "другой" => &["другой вопрос"],
+        "следующий" => &["следующий вопрос"],
+        "второй" => &["второй вопрос"],
+        "последний" => &["последний вопрос"],
+        "в" => &["в заключение"],
+        "jetzt" => &["jetzt zu", "jetzt zum", "jetzt zur", "jetzt geht es um", "jetzt geht's um", "jetzt gehts um"],
+        "nun" => &["nun zu"],
+        "als" => &["als nachstes", "als nächstes"],
+        "noch" => &["noch eine frage"],
+        "eine" => &["eine weitere frage"],
+        "und" => &["und noch etwas", "und zuletzt", "und schliesslich", "und schließlich"],
+        "and" => &["and another thing", "and finally", "and last"],
+        "zum" => &["zum schluss"],
+        "nächster" => &["nächster punkt"],
+        "nächste" => &["nächste punkt"],
+        "der" => &["der nächste punkt"],
+        "kommen" => &["kommen wir zu"],
+        "now" => &["now about", "now on", "now for", "now let's talk about", "now let us talk about", "now lets talk about"],
+        "turning" => &["turning to"],
+        "moving" => &["moving on to"],
+        "next" => &["next topic", "next up"],
+        "one" => &["one more question", "one more thing"],
+        "another" => &["another question"],
+        "lastly" => &["lastly"],
+        "last" => &["last but not least"],
+        "as" => &["as for"],
+        _ => &[],
+    }
+}
+
+fn words_low(text: &str, from: usize, max: usize) -> Vec<std::borrow::Cow<'_, str>> {
+    let mut out = vec![];
+    let mut cur: Option<usize> = None;
+    for (off, c) in text[from..].char_indices() {
+        if c.is_alphanumeric() {
+            cur.get_or_insert(from + off);
+        } else if let Some(s) = cur.take() {
+            out.push(low(&text[s..from + off]));
+            if out.len() == max {
+                break;
+            }
+        }
+    }
+    if out.len() < max {
+        if let Some(s) = cur {
+            out.push(low(&text[s..]));
         }
     }
     out
 }
 
-/// Правка без модели: убрать «э-э» и повторы, поставить заглавные буквы и точку.
-pub fn tidy(raw: &str) -> String {
+fn paragraphs(text: &str) -> String {
+    if count_words(text) < LONG_SPEECH_WORDS {
+        return text.to_string();
+    }
+    let mut cuts: Vec<usize> = vec![];
+    let mut prev_end = false;
+    for (p, c) in text.char_indices() {
+        if c == '\n' {
+            prev_end = true;
+            continue;
+        }
+        if matches!(c, '.' | '!' | '?' | '…') {
+            prev_end = true;
+            continue;
+        }
+        if prev_end && !c.is_whitespace() && !matches!(c, '"' | '«' | '„') {
+            prev_end = false;
+            let ws = words_low(text, p, 4);
+            if !ws.is_empty() {
+                let phrases = topic_for(ws[0].as_ref());
+                let hit = phrases.iter().any(|ph| {
+                    let parts: Vec<&str> = ph.split(' ').collect();
+                    parts.len() <= ws.len() && parts.iter().enumerate().all(|(k, w)| ws[k].as_ref() == *w)
+                });
+                if hit {
+                    cuts.push(p);
+                }
+            }
+            continue;
+        }
+        if !c.is_whitespace() {
+            prev_end = false;
+        }
+    }
+    if cuts.is_empty() {
+        return text.to_string();
+    }
+    let mut pieces: Vec<&str> = vec![];
+    let mut prev = 0;
+    for c in cuts {
+        pieces.push(text[prev..c].trim());
+        prev = c;
+    }
+    pieces.push(text[prev..].trim());
+    pieces.join("\n\n")
+}
+
+/// Убрать «э-э» и повторы.
+fn drop_noise(raw: &str) -> String {
     let mut s = String::with_capacity(raw.len());
     let t = toks(raw);
     let mut at = 0;
     for (i, w) in t.iter().enumerate() {
-        let drop = HESITATION.contains(&w.low.as_str()) || (i > 0 && t[i - 1].low == w.low && raw[t[i - 1].e..w.s].trim_matches([' ', ',']).is_empty() && !DOUBLES.contains(&w.low.as_str()) && w.low.chars().any(char::is_alphabetic));
+        let is_hes = HESITATION.contains(&w.low.as_ref());
+        // «um» в немецком — предлог («um zwei») — убираем только как паузу «um, …»
+        let hes = if w.low.as_ref() == "um" {
+            let pause = |c: Option<char>| c.is_some_and(|c| matches!(c, ',' | ';' | ':' | '.' | '!' | '?' | '…' | '—' | '–'));
+            let before = raw[..w.s].trim_end().chars().next_back();
+            let after = raw[w.e..].trim_start().chars().next();
+            is_hes && (pause(before) || pause(after))
+        } else {
+            is_hes
+        };
+        let drop = hes || (i > 0 && t[i - 1].low == w.low && raw[t[i - 1].e..w.s].trim_matches([' ', ',']).is_empty() && !DOUBLES.contains(&w.low.as_ref()) && w.low.chars().any(char::is_alphabetic));
         if drop {
             // «…, э, …»: обе запятые относились к паузе
             let left = raw[at..w.s].trim_end_matches(' ');
@@ -675,24 +1417,40 @@ pub fn tidy(raw: &str) -> String {
         }
     }
     s.push_str(&raw[at.min(raw.len())..]);
-    let s = layout_words(plain_marks(&s).trim_start_matches([',', '.', ' ']));
+    s
+}
+
+/// Правка без модели: «э-э», поправки, паразиты, списки, знаки голосом, абзацы,
+/// заглавные буквы и точка.
+pub fn tidy(raw: &str) -> String {
+    let s = drop_noise(raw);
+    let s = plain_marks(&s);
+    let s = s.trim_start_matches([',', '.', ' ']);
+    let s = dot_joins(s);
+    let s = simple_marks(&s);
+    let s = wrap_marks(&s);
+    let s = crate::edits::corrections(&s);
+    let s = crate::edits::fillers(&s);
+    let s = crate::lists::lists(&s);
+    let s = paragraphs(&s);
+    let s = layout_words(&s);
     // заглавная буква в начале каждого предложения
     let mut out = String::with_capacity(s.len());
     let mut fresh = true;
-    let cs: Vec<char> = s.chars().collect();
-    for (i, &c) in cs.iter().enumerate() {
+    for (i, c) in s.char_indices() {
         if fresh && c.is_alphanumeric() {
             out.extend(c.to_uppercase());
             fresh = false;
         } else {
             out.push(c);
         }
-        let ends = matches!(c, '!' | '?' | '\n') || (c == '.' && cs.get(i + 1).is_none_or(|n| n.is_whitespace()));
+        let next = s[i + c.len_utf8()..].chars().next();
+        let ends = matches!(c, '!' | '?' | '\n') || (c == '.' && next.is_none_or(|n| n.is_whitespace()));
         if ends {
-            fresh = cs.get(i + 1).is_none_or(|n| n.is_whitespace()) || c == '\n';
+            fresh = next.is_none_or(|n| n.is_whitespace()) || c == '\n';
         }
     }
-    if count_words(&out) >= 4 && out.ends_with(|c: char| c.is_alphanumeric()) {
+    if count_words(&out) >= 4 && (out.ends_with(|c: char| c.is_alphanumeric()) || out.ends_with(['»', '“', '”', ')'])) && !out.ends_with(['.', '!', '?', '…']) {
         out.push('.');
     }
     out
@@ -832,17 +1590,155 @@ mod tests {
 
     #[test]
     fn when_the_model_is_needed() {
-        let n = |s: &str| needs_model(s, Shape::Plain, false);
+        // после правил: короткая чистая фраза, разобранная поправка, собранный список и речь
+        // до 60 слов без длинных кусков готовы сразу, без облака
+        let n = |s: &str| needs_model(&tidy(s), Shape::Plain, false);
         assert!(!n("Напиши письмо."));
         assert!(!n("Привет, как дела?"));
         assert!(!n("Нет, давай лучше завтра вечером."));
-        assert!(n("ну давай завтра"));
-        assert!(n("в понедельник нет точнее во вторник"));
-        assert!(n("я думаю что надо сначала проверить сборку а потом уже всё остальное делать и смотреть что там"));
-        assert!(n("Первое, купить билет, второе, позвонить."));
-        assert!(needs_model("Здравствуйте, Максим.", Shape::Letter, true) == false);
+        assert!(!n("ну давай завтра"));
+        assert!(!n("в понедельник нет точнее во вторник"));
+        assert!(!n("я думаю что надо сначала проверить сборку а потом уже всё остальное делать и смотреть что там"));
+        assert!(!n("Первое, купить билет, второе, позвонить."));
+        assert!(!needs_model("Здравствуйте, Максим.", Shape::Letter, true));
         let long = "Посмотри, пожалуйста, на страницу истории, там не видно кнопок, пока не наведёшь мышку.";
-        assert!(n(long) && !needs_model(long, Shape::Plain, true));
+        assert!(!n(long) && !needs_model(&tidy(long), Shape::Plain, true));
+        // письмо — облаку
+        assert!(needs_model(&tidy("Здравствуйте, Максим. Хотел узнать, свободна ли квартира."), Shape::Letter, false));
+        // неразобранная поправка: слова не однородные — оставляем как сказано и зовём модель
+        assert_eq!(tidy("Купи хлеб, нет, молоко."), "Купи хлеб, нет, молоко.");
+        assert!(n("Купи хлеб, нет, молоко."));
+        // кусок длиннее 25 слов без знаков
+        let run26 = "это очень длинная фраза без единого знака препинания которая состоит из многих разных слов и всё никак не заканчивается пока не наберётся двадцать шесть слов подряд";
+        let run25 = "это очень длинная фраза без единого знака препинания которая состоит из многих разных слов и всё никак не заканчивается пока не наберётся двадцать пять слов";
+        assert_eq!(count_words(run26), 26);
+        assert_eq!(count_words(run25), 25);
+        assert!(n(run26));
+        assert!(!n(run25));
+        // больше 60 слов — облаку, даже если все предложения короткие
+        let many = "Это предложение состоит из шести слов. ".repeat(11);
+        assert!(count_words(&many) > 60);
+        assert!(needs_model(&tidy(&many), Shape::Plain, false));
+        assert!(!needs_model(&tidy(&many), Shape::Plain, true));
+    }
+
+    #[test]
+    fn offline_rules() {
+        // поправки
+        assert_eq!(tidy("в понедельник, нет, точнее, во вторник."), "Во вторник.");
+        assert_eq!(tidy("В два, ой, в три часа."), "В три часа.");
+        assert_eq!(tidy("Отправь Анне, то есть Марии."), "Отправь Марии.");
+        assert_eq!(tidy("Давай в понедельник нет точнее во вторник."), "Давай во вторник.");
+        assert_eq!(tidy("Позвони маме, нет, папе."), "Позвони папе.");
+        assert_eq!(tidy("Купи хлеб, нет, молоко."), "Купи хлеб, нет, молоко.");
+        assert_eq!(tidy("Купи хлеб. Позвони маме. Вычеркни это."), "Купи хлеб.");
+        assert_eq!(tidy("Привет. Как дела? Scratch that."), "Привет.");
+        assert_eq!(tidy("Das ist gut. Das ist schlecht. Streich das."), "Das ist gut.");
+        // списки
+        assert_eq!(tidy("Нужно три вещи, первое, купить билет, второе, написать хозяину, третье, отменить страховку."), "Нужно три вещи:\n1. Купить билет.\n2. Написать хозяину.\n3. Отменить страховку.");
+        assert_eq!(tidy("Во-первых, купи билет. Во-вторых, позвони маме."), "1. Купи билет.\n2. Позвони маме.");
+        assert_eq!(tidy("Пункт один, купить хлеб, пункт два, позвонить."), "1. Купить хлеб.\n2. Позвонить.");
+        assert_eq!(tidy("First, buy milk. Second, call mom."), "1. Buy milk.\n2. Call mom.");
+        assert_eq!(tidy("Erstens, kauf die Tickets. Zweitens, ruf Mama an."), "1. Kauf die Tickets.\n2. Ruf Mama an.");
+        assert_eq!(tidy("Первое впечатление хорошее, а второе нет."), "Первое впечатление хорошее, а второе нет.");
+        // паразиты
+        assert_eq!(tidy("Мы, короче, опоздали."), "Мы опоздали.");
+        assert_eq!(tidy("Короче, мы опоздали."), "Мы опоздали.");
+        assert_eq!(tidy("Это, типа, шутка."), "Это шутка.");
+        assert_eq!(tidy("Это типа шутка."), "Это типа шутка.");
+        assert_eq!(tidy("Ну и что?"), "Ну и что?");
+        assert_eq!(tidy("You know, this is hard."), "This is hard.");
+        assert_eq!(tidy("Halt mal an."), "Halt mal an.");
+        // знаки голосом
+        assert_eq!(tidy("Привет запятая как дела вопросительный знак"), "Привет, как дела?");
+        assert_eq!(tidy("Во-первых двоеточие купи билет и позвони"), "Во-первых: купи билет и позвони.");
+        assert_eq!(tidy("Next точка js и voxly точка ком"), "Next.js и voxly.com");
+        assert_eq!(tidy("Москва тире столица России."), "Москва — столица России.");
+        assert_eq!(tidy("Он сказал в кавычках привет и ушёл."), "Он сказал «привет и ушёл».");
+        assert_eq!(tidy("Он сказал в скобках всё готово."), "Он сказал (всё готово).");
+        assert_eq!(tidy("Точка зрения важна."), "Точка зрения важна.");
+        assert_eq!(tidy("Поставь точку в конце."), "Поставь точку в конце.");
+        assert_eq!(tidy("Запятая не нужна."), "Запятая не нужна.");
+    }
+
+    #[test]
+    fn offline_cleanup_is_fast() {
+        // больше 300 слов живой речи: поправки, знаки голосом, кавычки, домены, паразиты и обычные предложения
+        let text = "Во-первых, я хотел сказать, что в понедельник, нет, точнее, во вторник мы, короче, встречаемся в офисе. Привет, запятая, как дела вопросительный знак Он сказал в кавычках привет и ушёл. Открой Next точка js и voxly точка ком, они работают. В два, ой, в три часа мы позвоним, а потом, типа, обсудим план на неделю. Сегодня утром я проснулся раньше обычного и сразу пошёл на кухню готовить завтрак. На улице шёл тихий дождь, и окна были немного запотевшими. Я налил себе чашку крепкого кофе и открыл ноутбук, чтобы проверить почту. В ящике лежало несколько писем от коллег и одно длинное сообщение от поставщика оборудования. После завтрака я оделся, взял зонт и вышел из дома. По дороге на работу я зашёл в пекарню за свежим хлебом и случайно встретил старого друга, которого не видел несколько лет. Мы немного поговорили о жизни, вспомнили университет и договорились как-нибудь поужинать вместе. На работе меня ждала встреча с командой, где мы обсуждали новый проект и сроки его запуска. Руководитель попросил подготовить короткий отчёт о проделанной работе и показать его до конца недели. После обеда я разобрал накопившиеся задачи, ответил на сообщения и обновил документацию. Вечером я вернулся домой, приготовил простой ужин и немного почитал книгу. Перед сном я проверил расписание на завтра и решил, что нужно лечь пораньше. Завтра я планирую закончить отчёт, отправить его руководителю и обсудить с коллегами план на следующую неделю. На выходных мы собираемся съездить за город, посмотреть новый дом и прогуляться по лесу, если погода будет хорошей. Кроме того, на следующей неделе нам предстоит подготовить презентацию для клиента, согласовать бюджет и распределить задачи между участниками команды. Я также хочу найти время для спорта, потому что сидячая работа и постоянные встречи отнимают много сил и портят настроение. Вечером в четверг мы с друзьями собираемся в театр, а в пятницу я надеюсь наконец выспаться и ничего не планировать.";
+        assert!(count_words(text) >= 300);
+        let _ = tidy(&text);
+        let mut best = std::time::Duration::from_secs(10);
+        for _ in 0..20 {
+            let t0 = std::time::Instant::now();
+            let out = tidy(&text);
+            best = best.min(t0.elapsed());
+            std::hint::black_box(&out);
+        }
+        println!("tidy on {} words: {:?}", count_words(&text), best);
+        // граница с запасом: отладочная сборка на занятой машине и на серверах GitHub в разы медленнее
+        assert!(best < std::time::Duration::from_millis(25), "tidy took {best:?} on {} words", count_words(&text));
+    }
+
+
+    /// Проверочный набор: «сказано => должно получиться» из src-tauri/tests/text_cases.txt.
+    /// В ловушках (группа trap) строки без «=>»: текст обязан остаться как есть.
+    /// Тест печатает долю верных и каждую ошибку.
+    #[test]
+    fn text_cases() {
+        let raw = include_str!("../tests/text_cases.txt");
+        let mut group = String::new();
+        let mut ok = 0usize;
+        let mut total = 0usize;
+        let mut trap_ok = 0usize;
+        let mut trap_total = 0usize;
+        let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut fails: Vec<String> = vec![];
+        for (ln, line) in raw.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(g) = line.strip_prefix("# group:") {
+                group = g.trim().to_string();
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let (said, want) = match line.split_once("=>") {
+                Some((a, b)) => (a.trim().replace("\\n", "\n"), b.trim().replace("\\n", "\n")),
+                None if group == "trap" => (line.to_string(), line.to_string()),
+                None => panic!("строка {}: нет «=>»", ln + 1),
+            };
+            *counts.entry(group.clone()).or_default() += 1;
+            let got = tidy(&said);
+            if group == "trap" {
+                trap_total += 1;
+                if got == said {
+                    trap_ok += 1;
+                } else {
+                    fails.push(format!("FAIL [trap] {} => {} (want {})", said, got, said));
+                }
+            } else {
+                total += 1;
+                if got == want {
+                    ok += 1;
+                } else {
+                    fails.push(format!("FAIL [{}] {} => {} (want {})", group, said, got, want));
+                }
+            }
+        }
+        let share = 100.0 * ok as f64 / total.max(1) as f64;
+        println!("text cases: {ok}/{total} ({share:.1}%), traps: {trap_ok}/{trap_total}");
+        for f in &fails {
+            println!("{f}");
+        }
+        assert!(counts.get("ru").copied().unwrap_or(0) >= 120, "ru count");
+        assert!(counts.get("de").copied().unwrap_or(0) >= 30, "de count");
+        assert!(counts.get("en").copied().unwrap_or(0) >= 30, "en count");
+        assert!(trap_total >= 90, "trap count");
+        assert!(share >= 95.0, "text cases: {ok}/{total} ({share:.1}%)");
+        assert_eq!(trap_ok, trap_total, "traps changed: {trap_total} - {trap_ok}");
     }
 
     #[test]
@@ -882,7 +1778,22 @@ mod tests {
         assert_eq!(joiner("строка\n", "Как"), "");
         assert_eq!(corrections("Сделай коммит на гитоб и напиши", "Сделай коммит на GitHub и напиши"), [("гитоб".to_string(), "GitHub".to_string())]);
         assert_eq!(corrections("открой клод код сейчас", "открой Claude Code сейчас"), [("клод код".to_string(), "Claude Code".to_string())]);
-        assert!(corrections("привет как дела", "Привет, как дела").is_empty());
+                assert!(corrections("привет как дела", "Привет, как дела").is_empty());
         assert!(corrections("", "x").is_empty());
+    }
+
+    #[test]
+    fn corrections_with_units_and_names() {
+        assert_eq!(tidy("Встретимся в пять часов, нет, в шесть."), "Встретимся в шесть.");
+        assert_eq!(tidy("Мне нужно два билета, нет, три."), "Мне нужно три.");
+        assert_eq!(tidy("Позвони в два часа, нет, в три."), "Позвони в три.");
+        assert_eq!(tidy("Иван, нет, Пётр."), "Пётр.");
+    }
+
+    #[test]
+    fn mark_words_are_not_commands() {
+        for s in ["Точка в конце предложения ставится всегда.", "Запятая разделяет части предложения.", "После этого идёт точка."] {
+            assert_eq!(tidy(s), s);
+        }
     }
 }

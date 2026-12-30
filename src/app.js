@@ -22,7 +22,7 @@ function toast(msg, action, fn, ms = 2200) {
 }
 const fail = (e) => toast(String(e), null, null, 5000);
 const ALT = MAC ? "Option" : "Alt", WIN = MAC ? "Command" : "Win";
-const KEYS = { RAlt: "Right " + ALT, LAlt: "Left " + ALT, RCtrl: "Right Ctrl", LCtrl: "Left Ctrl", LWin: WIN, RWin: WIN, LShift: "Shift", RShift: "Right Shift" };
+const KEYS = { RAlt: "Right " + ALT, LAlt: "Left " + ALT, RCtrl: "Right Ctrl", LCtrl: "Left Ctrl", LWin: WIN, RWin: WIN, LShift: "Shift", RShift: "Right Shift", MiddleMouse: "Middle mouse button", Mouse4: "Mouse button 4", Mouse5: "Mouse button 5", NextTrack: "Next track", PreviousTrack: "Previous track", PlayPause: "Play / pause", VolumeUp: "Volume up", VolumeDown: "Volume down" };
 const keyLabel = (k) => (k || "").split("+").filter(Boolean).map((p) => `<kbd>${esc(KEYS[p] || p)}</kbd>`).join(" ");
 const normKey = (k) => String(k || "").toLowerCase().replace(/\s+/g, "");
 const sameKey = (h) => !!normKey(h.handsfree) && normKey(h.handsfree) === normKey(h.dictate);
@@ -188,12 +188,13 @@ function editor(i, el, redraw, focus) {
 async function notice() {
   const box = (t, d, b, fn) => ({ html: `<div class="notice" role="alert"><div><div class="t">${t}</div><div class="d">${d}</div></div><button class="btn primary" id="nact">${b}</button></div>`, fn });
   if (S.perms && !S.perms.accessibility) return box("Voxly can't see your keys yet", "Turn on Voxly under Accessibility. It starts working at once.", "Open System Settings", () => api("permission"));
-  if (!S.has_key) return box("Add your Groq key to start", "Speech recognition runs on Groq. The key is free.", "Add key", () => onboarding(0));
+  if (!S.has_key && !S.own_ready) return box("Set up speech recognition", `Download the speech model to this ${PC} or add a free Groq key.`, "Set up", () => onboarding(0));
   const u = await api("update_status");
   if (u && u.state === "ready") return box(`Voxly ${esc(u.version)} is ready`, "It also installs by itself when you quit Voxly.", "Restart now", () => api("update_install").catch(fail));
   const l = S.limits.listen;
-  if (l.every((x) => x.left !== null) && l.reduce((a, x) => a + x.left, 0) < 10) return box("Groq's free limit is almost used up", "Requests come back one by one, about every 15 minutes for each model.", "See limits", () => go("settings", "groq"));
-  if (S.upgraded && localStorage.news !== "0.5") return box("Voxly 0.5 only does dictation, and does it better", "Letters, commas and lists now come out right by themselves. The voice agent, “Edit with voice” and the extensions are gone.", "Got it", () => { localStorage.news = "0.5"; viewHome(); });
+  if (!S.own_ready && l.every((x) => x.left !== null) && l.reduce((a, x) => a + x.left, 0) < 10) return box("Groq's free limit is almost used up", "Requests come back one by one, about every 15 minutes for each model.", "See limits", () => go("settings", "groq"));
+  if (!S.own_ready && localStorage.news !== "0.7" && S.settings.languages.some((l) => l === "ru" || l === "en"))
+    return box(`Voxly now recognizes speech on your ${PC}`, "Far fewer mistakes in Russian and English, no daily limit, works offline. Downloads 167 MB once.", "Download", () => { localStorage.news = "0.7"; api("local_install").catch(fail); go("settings", "voice"); });
   return null;
 }
 
@@ -408,22 +409,48 @@ function bindLangs(id, after) {
     if (await save((s) => { s.languages = has ? s.languages.filter((x) => x !== code) : [...s.languages, code]; if (!s.languages.includes(s.language_lock)) s.language_lock = ""; }, true)) { c.classList.toggle("on", !has); c.setAttribute("aria-pressed", !has); if (after) after(); }
   }));
 }
+/** Распознавание на этом компьютере: скачать модель, следить за загрузкой, включить, удалить. */
+let ownState = null;
+async function ownRow(st) {
+  ownState = st || (await api("local_status"));
+  const box = $("#own"), o = ownState, name = `Recognition on this ${PC}`;
+  if (!box) return;
+  const mb = (n) => Math.round(n / 1e6);
+  if (o.busy) {
+    const p = o.total ? Math.min(100, Math.round((o.done / o.total) * 100)) : 0;
+    box.innerHTML = set(name, `${p < 100 ? `Downloading: ${mb(o.done)} of ${mb(o.total)} MB` : "Unpacking. This takes about a minute"}<div class="meter" style="max-width:240px;margin-top:9px"><i style="width:${p}%"></i></div>`, p < 100 ? `<button class="btn" id="own-stop">Cancel</button>` : "");
+  } else if (o.installed) {
+    box.innerHTML = set(name, "Russian and English are recognized here, without a daily limit. Groq helps with other languages and unfamiliar names.", `<button class="btn" id="own-rm">Remove</button>${sw("own-on", S.settings.local_stt, name)}`);
+    flag("own-on", "local_stt");
+  } else {
+    box.innerHTML = set(name, `${o.error ? `<span style="color:var(--danger)">${esc(o.error)}</span><br>` : ""}More accurate for Russian and English, no daily limit, works offline. Downloads ${o.size_mb} MB once.`, `<button class="btn" id="own-get">${o.error ? "Try again" : o.done ? "Continue" : "Download"}</button>`);
+  }
+  if ($("#own-get")) $("#own-get").onclick = async () => ownRow(await api("local_install"));
+  if ($("#own-stop")) $("#own-stop").onclick = () => api("local_cancel");
+  if ($("#own-rm")) $("#own-rm").onclick = () => confirmBox("Remove the speech model?", `Voxly goes back to Groq for every dictation. You can download the model again later.`, "Remove", async () => ownRow(await api("local_remove")));
+}
+on("local-progress", (st) => { S.own_ready = st.installed; if (st.installed && ownState && !ownState.installed) toast(`Speech is now recognized on this ${PC}`); ownRow(st); });
 function voice() {
   const st = S.settings;
   $("#sb").innerHTML = `<div class="list">
       ${set("Microphone", `<div class="meter" style="max-width:240px;margin-top:9px"><i id="lvl"></i></div>`, `<select class="input" id="mic" aria-label="Microphone">${opts([["", "System default"], ...S.mics.map((m) => [m, m])], st.microphone)}</select><button class="btn" id="mtest">Test</button>`)}
+      <div id="own"></div>
+      ${set("Keep the microphone ready", "Voxly hears the first word even when you start speaking at once. Your system shows the microphone as in use.", sw("ready", st.mic_ready, "Keep the microphone ready"))}
       <div class="set col"><div class="t">Languages you speak</div><div class="d">Voxly detects them by itself, also inside one sentence. Fewer languages means fewer mistakes.</div>${langChips("langs")}</div>
+      ${set("Mute sound while dictating", "Music and videos go silent while you speak, so they don't get into the recording.", sw("mute", st.mute_audio, "Mute sound while dictating"))}
+      ${set("Learn words I correct", "When you fix 1–3 words in text Voxly just pasted, Voxly adds the pair to the dictionary. It reads only that place for one minute and keeps nothing.", sw("learn", st.learn_words, "Learn words I correct"))}
       ${set("Always use one language", "Helps when very short phrases are recognized in the wrong language.", `<select class="input" id="lock" aria-label="Always use one language"></select>`)}
-      ${set("Recognition", "Automatic takes the fastest model for short phrases and the most accurate one for longer speech.", `<select class="input" id="stt" aria-label="Recognition">${opts([["auto", "Automatic"], ["whisper-large-v3", "Accurate (large v3)"], ["whisper-large-v3-turbo", "Fast (v3 turbo)"]], st.stt_model)}</select>`)}
+      ${set("Recognition with Groq", `Groq models for speech that is not recognized on this ${PC}. Automatic takes the most accurate one.`, `<select class="input" id="stt" aria-label="Recognition">${opts([["auto", "Automatic"], ["whisper-large-v3", "Accurate (large v3)"], ["whisper-large-v3-turbo", "Fast (v3 turbo)"]], st.stt_model)}</select>`)}
     </div>`;
   const lock = () => ($("#lock").innerHTML = opts([["", "Detect automatically"], ...S.settings.languages.map((c) => [c, LANGS[c] || c])], S.settings.language_lock));
   lock(); bindLangs("langs", lock);
+  ownRow();
   $("#mic").onchange = (e) => { stopMic(); save((s) => (s.microphone = e.target.value)); };
   $("#mtest").onclick = () => (micTimer ? stopMic() : startMic($("#mic").value, $("#lvl"), $("#mtest")));
+  flag("ready", "mic_ready"); flag("mute", "mute_audio"); flag("learn", "learn_words");
   $("#lock").onchange = (e) => save((s) => (s.language_lock = e.target.value));
   $("#stt").onchange = (e) => save((s) => (s.stt_model = e.target.value));
 }
-const HK_PRESETS = [["RAlt", "Right Alt"], ["RCtrl", "Right Ctrl"], ["LCtrl+LWin", "Left Ctrl + Left Win"], ["RAlt+Space", "Right Alt + Space"], ["F8", "F8"], ["F9", "F9"], ["Pause", "Pause"]];
 const MOD_ORDER = ["LCtrl", "RCtrl", "Ctrl", "LAlt", "RAlt", "Alt", "LShift", "RShift", "Shift", "LWin", "RWin"];
 const CODE_NAMES = {
   AltRight: "RAlt", AltLeft: "LAlt", ControlRight: "RCtrl", ControlLeft: "LCtrl", ShiftRight: "RShift", ShiftLeft: "LShift", MetaRight: "RWin", MetaLeft: "LWin",
@@ -432,7 +459,6 @@ const CODE_NAMES = {
   ScrollLock: "ScrollLock", PrintScreen: "PrintScreen", ContextMenu: "Menu", Semicolon: ";", Equal: "=", Comma: ",", Minus: "-", Period: ".", Slash: "/",
   Backquote: "`", BracketLeft: "[", Backslash: "\\", BracketRight: "]", Quote: "'",
 };
-const menuKeys = (k) => k.split("+").map((p) => `<kbd>${esc(KEYS[p] || p)}</kbd>`).join(" + ");
 const codeName = (code) => {
   if (CODE_NAMES[code]) return CODE_NAMES[code];
   if (/^Key[A-Z]$/.test(code)) return code.slice(3);
@@ -456,13 +482,13 @@ function resetCaptureButtons() {
   $$("[data-hk]").forEach((b) => {
     const k = b.dataset.hk;
     b.classList.remove("wait");
-    b.innerHTML = S.settings.hotkeys[k] ? keyLabel(S.settings.hotkeys[k]) : `<span class="faint">Not set</span>`;
+    b.innerHTML = S.settings.hotkeys[k] ? keyLabel(S.settings.hotkeys[k]) : `<span class="faint">Set a key</span>`;
   });
 }
 function showCaptureProgress(name) {
   if (!capturing) return;
   const b = $(`[data-hk="${capturing}"]`);
-  if (b) b.innerHTML = name ? `${keyLabel(name)}<span class="faint"> + …</span>` : "Press keys…";
+  if (b) b.innerHTML = name ? `${keyLabel(name)}<span class="faint"> + …</span>` : "Press any key…";
 }
 function stopCapturing() {
   if (!capturing) return null;
@@ -475,74 +501,12 @@ function stopCapturing() {
 function startCapture(k) {
   if (capturing === k) return stopCapturing();
   if (capturing) api("capture_cancel").catch(() => {});
-  closeMenus();
   capturing = k; capKeys = []; capDown.clear();
   resetCaptureButtons();
   hkError(k, "");
   const b = $(`[data-hk="${k}"]`);
-  if (b) { b.classList.add("wait"); b.textContent = "Press keys…"; }
+  if (b) { b.classList.add("wait"); b.textContent = "Press any key…"; }
   api("capture_start").catch((e) => { stopCapturing(); fail(e); });
-}
-function closeMenus(except) {
-  $$(".hk-menu").forEach((m) => {
-    if (m.id === `hkmenu-${except}`) return;
-    m.hidden = true;
-    $(`[data-menu="${m.id.slice("hkmenu-".length)}"]`)?.setAttribute("aria-expanded", "false");
-  });
-}
-function menuItems(k, st) {
-  const paste = normKey(st.hotkeys.paste_last);
-  const item = (v) => {
-    const off = !!paste && normKey(v) === paste;
-    return `<button class="menu-item" role="menuitem" data-v="${esc(v)}" ${off ? 'disabled aria-disabled="true"' : ""}>${menuKeys(v)}</button>`;
-  };
-  if (k !== "handsfree") return HK_PRESETS.map(([v]) => item(v)).join("");
-  const off = !st.hotkeys.dictate.trim() || (!!paste && normKey(st.hotkeys.dictate) === paste);
-  return `<button class="menu-item" role="menuitem" data-same="1" ${off ? 'disabled aria-disabled="true"' : ""}>Same key as Dictate</button>` + HK_PRESETS.map(([v]) => item(v)).join("");
-}
-function openMenu(k, dir = 1) {
-  const b = $(`[data-menu="${k}"]`), m = $(`#hkmenu-${k}`);
-  if (!b || !m) return;
-  closeMenus(k);
-  m.hidden = false;
-  b.setAttribute("aria-expanded", "true");
-  const items = $$(".menu-item:not([disabled])", m);
-  (dir > 0 ? items[0] : items[items.length - 1])?.focus();
-}
-function bindMenu(b) {
-  const k = b.dataset.menu, m = $(`#hkmenu-${k}`);
-  b.onclick = (e) => {
-    e.stopPropagation();
-    if (capturing) stopCapturing();
-    if (m.hidden) openMenu(k); else { closeMenus(); b.focus(); }
-  };
-  b.onkeydown = (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      if (capturing) stopCapturing();
-      openMenu(k, e.key === "ArrowDown" ? 1 : -1);
-    } else if (e.key === "Escape" && !m.hidden) {
-      e.preventDefault(); e.stopPropagation(); closeMenus(); b.focus();
-    }
-  };
-  m.onclick = (e) => {
-    const it = e.target.closest(".menu-item");
-    if (!it || it.disabled) return;
-    const v = it.dataset.same ? S.settings.hotkeys.dictate : it.dataset.v;
-    closeMenus();
-    setKey(k, v);
-  };
-  m.onkeydown = (e) => {
-    const items = $$(".menu-item:not([disabled])", m);
-    const i = items.indexOf(document.activeElement);
-    const go = (n) => { e.preventDefault(); items[(n + items.length) % items.length]?.focus(); };
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenus(); b.focus(); }
-    else if (e.key === "ArrowDown") go(i + 1);
-    else if (e.key === "ArrowUp") go(i - 1);
-    else if (e.key === "Home") go(0);
-    else if (e.key === "End") go(items.length - 1);
-    else if (e.key === "Tab") closeMenus();
-  };
 }
 function keys() {
   const st = S.settings, same = sameKey(st.hotkeys);
@@ -555,21 +519,21 @@ function keys() {
     const val = st.hotkeys[k];
     return `<div class="hk-row"><div class="set"><div><div class="t">${t}</div><div class="d">${esc(desc[k])}</div></div>
       <div class="ctl"><div class="hk-pick">
-        <button class="btn capture" data-hk="${k}" aria-label="Change shortcut: ${t}">${val ? keyLabel(val) : `<span class="faint">Not set</span>`}</button>
-        <button class="icon-btn hk-more" data-menu="${k}" title="Choose a shortcut" aria-label="Choose a shortcut: ${t}" aria-haspopup="menu" aria-expanded="false" aria-controls="hkmenu-${k}">${icon("chevron-right", 15)}</button>
-        <div class="hk-menu" id="hkmenu-${k}" role="menu" aria-label="${t} shortcut" hidden>${menuItems(k, st)}</div>
+        ${k === "handsfree" && !same && st.hotkeys.dictate ? `<button class="btn" id="hk-same">Same as Dictate</button>` : ""}
+        <button class="btn capture" data-hk="${k}" title="Click, then press the new key" aria-label="Change shortcut: ${t}">${val ? keyLabel(val) : `<span class="faint">Set a key</span>`}</button>
       </div>${clear ? `<button class="icon-btn" data-clr="${k}" title="Remove shortcut" aria-label="Remove shortcut: ${t}" ${val ? "" : `style="visibility:hidden"`}>${icon("x", 15)}</button>` : `<span style="width:32px"></span>`}</div></div>
       <div class="err-text hk-err" id="hkerr-${k}" role="alert"></div></div>`;
   };
   $("#sb").innerHTML = `<div class="list">${HOTKEYS.map(row).join("")}
       ${same ? "" : set("Hands-free with the dictate key", "A short press keeps Voxly listening until you press again.", seg("trig", st.toggle_trigger, [["double", "Double tap"], ["single", "Single tap"]]))}
-      ${set("Enter finishes hands-free", "Enter stops listening and pastes the text.", sw("enter", st.enter_stops, "Enter finishes hands-free"))}</div>
-    <p class="keys">Click a shortcut and press the new keys. Esc keeps the old one.</p>`;
+      ${set("Enter finishes hands-free", "Enter stops listening and pastes the text.", sw("enter", st.enter_stops, "Enter finishes hands-free"))}
+      ${set("Send by voice", "End with “press enter” and Voxly presses Enter after pasting.", sw("send", st.spoken_send, "Send by voice"))}</div>
+    <p class="keys">Click a shortcut, then press the key you want: any key${MAC ? " or a combination" : ", a combination or a side button of the mouse"}. Esc keeps the old one.</p>`;
   $$("[data-hk]").forEach((b) => (b.onclick = () => startCapture(b.dataset.hk)));
   $$("[data-clr]").forEach((b) => (b.onclick = () => setKey(b.dataset.clr, "")));
-  $$("[data-menu]").forEach((b) => bindMenu(b));
+  if ($("#hk-same")) $("#hk-same").onclick = () => setKey("handsfree", S.settings.hotkeys.dictate);
   if (!same) bindSeg("trig", (v) => save((s) => (s.toggle_trigger = v)));
-  flag("enter", "enter_stops");
+  flag("enter", "enter_stops"); flag("send", "spoken_send");
 }
 async function setKey(k, v) {
   capturing = null; capKeys = []; capDown.clear();
@@ -591,8 +555,8 @@ on("hotkey-captured", (name) => {
   resetCaptureButtons();
   if (!name || name === "Esc") return $(`[data-hk="${k}"]`)?.focus();
   if (name.startsWith("!unsafe:")) {
-    hkError(k, `“${name.slice(8)}” alone would fire while you type. Hold Ctrl, ${ALT} or Shift with it.`);
-    return $(`[data-hk="${k}"]`)?.focus();
+    startCapture(k); // ждём другую клавишу, второй раз нажимать кнопку не нужно
+    return hkError(k, `${name.slice(8)} is used for typing, so it needs Ctrl or ${ALT} with it. Press another key.`);
   }
   setKey(k, name);
 });
@@ -625,7 +589,6 @@ document.addEventListener("keyup", (e) => {
 }, true);
 document.addEventListener("pointerdown", (e) => {
   if (capturing && !e.target.closest("[data-hk]")) stopCapturing();
-  if (!e.target.closest(".hk-menu") && !e.target.closest("[data-menu]")) closeMenus();
 }, true);
 window.addEventListener("blur", () => { if (capturing) stopCapturing(); });
 document.addEventListener("visibilitychange", () => { if (document.hidden && capturing) stopCapturing(); });
@@ -639,11 +602,12 @@ function appTab() {
       ${set("Pill position", "", seg("pos", st.pill_position, [["bottom", "Bottom"], ["raised", "Raised"], ["high", "High"]]))}</div>
     <div class="list block">
       ${set("Paste where I started", "If you switch windows while speaking, the text still goes to the first one.", sw("start", st.paste_to_start, "Paste where I started"))}
+      ${set("Continue the text in the field", `Voxly looks at the words before the cursor to add a space and choose a capital letter. They stay on this ${PC}.`, sw("cont", st.continue_text, "Continue the text in the field"))}
       ${set("Leave the text in the clipboard", "Off: Voxly puts back what you had copied before.", sw("keep", st.keep_clipboard, "Leave the text in the clipboard"))}</div>
     <div class="list block" id="upd"></div>`;
   bindSeg("thm", (v) => save((s) => (s.theme = v)));
   bindSeg("pos", (v) => save((s) => (s.pill_position = v)));
-  flag("auto", "autostart"); flag("snd", "sounds"); flag("idle", "pill_idle"); flag("keep", "keep_clipboard"); flag("start", "paste_to_start");
+  flag("auto", "autostart"); flag("snd", "sounds"); flag("idle", "pill_idle"); flag("keep", "keep_clipboard"); flag("start", "paste_to_start"); flag("cont", "continue_text");
   update();
 }
 // one button in the sidebar: checks, downloads, installs
@@ -674,11 +638,11 @@ async function groqTab() {
   const names = { "whisper-large-v3": "Speech, accurate", "whisper-large-v3-turbo": "Speech, fast", "qwen/qwen3.8-27b": "Text, first choice", "openai/gpt-oss-120b": "Text, second", "openai/gpt-oss-20b": "Text, third" };
   const rows = [...S.limits.listen, ...S.limits.edit].map((l) => `<span>${names[l.model] || esc(l.model)}</span><span class="meter still"><i style="width:${l.left === null ? 0 : Math.round((l.left / l.limit) * 100)}%"></i></span><span class="num">${l.left === null ? "not used yet" : `${l.left} of ${l.limit}`}</span>`).join("");
   $("#sb").innerHTML = `<div class="list">
-      ${set(S.has_key ? "Your key is saved" : "No key yet", S.has_key ? `It is stored in ${VAULT} and never shown again.` : "Voxly needs a free Groq key to recognize speech.", `<button class="btn" id="getkey">${icon("external-link", 14)}Get a key</button>${S.has_key ? `<button class="btn danger" id="rmkey">Remove</button>` : ""}`)}
+      ${set(S.has_key ? "Your key is saved" : "No key yet", S.has_key ? `It is stored in ${VAULT} and never shown again.` : S.own_ready ? "Add one for other languages and for tidying up long texts." : "Voxly needs a free Groq key to recognize speech.", `<button class="btn" id="getkey">${icon("external-link", 14)}Get a key</button>${S.has_key ? `<button class="btn danger" id="rmkey">Remove</button>` : ""}`)}
       <div class="set col"><form class="adder" id="kf" style="margin:0;max-width:none"><input class="input" id="newkey" type="password" autocomplete="off" spellcheck="false" placeholder="${S.has_key ? "Paste a new key to replace it" : "gsk_…"}" aria-label="Groq key"><button class="btn primary" id="setkey">Save key</button></form><div class="err-text" id="keyerr" role="alert"></div></div></div>
     <div class="list block"><div class="set col"><div class="t">Free requests left</div><div class="d">Groq counts each model separately over the last 24 hours. When one runs out, Voxly switches to the next.</div><div class="quota">${rows}</div></div></div>`;
   $("#getkey").onclick = () => api("open_url", { url: "https://console.groq.com/keys" });
-  if ($("#rmkey")) $("#rmkey").onclick = () => confirmBox("Remove the Groq key?", "Voxly can't recognize speech until you add a key again.", "Remove key", async () => { S = await api("key_clear"); groqTab(); });
+  if ($("#rmkey")) $("#rmkey").onclick = () => confirmBox("Remove the Groq key?", S.own_ready ? "Voxly keeps recognizing Russian and English by itself. Other languages need a key." : "Voxly can't recognize speech until you add a key again.", "Remove key", async () => { S = await api("key_clear"); groqTab(); });
   $("#kf").onsubmit = async (e) => {
     e.preventDefault();
     const b = $("#setkey");
@@ -764,7 +728,8 @@ function onboarding(n = 0) {
   stopMic();
   const h = S.settings.hotkeys;
   const bodies = [
-    `<h2 id="mt">Connect Groq</h2><p>Groq turns your speech into text. Create a free key and paste it here. It is stored in ${VAULT}.</p>
+    `<h2 id="mt">Set up speech recognition</h2><p>One of these is enough. Both together work best.</p><div class="list" id="own" style="margin:14px 0"></div>
+     <p><b>Groq</b> recognizes all other languages and tidies up long texts. Create a free key and paste it here. It is stored in ${VAULT}.</p>
      <form class="adder" id="of" style="max-width:none"><input class="input" style="margin:0" id="okey" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_…" aria-label="Groq key"><button type="button" class="btn" style="height:36px" id="oget">${icon("external-link", 14)}Get a key</button></form><div class="err-text" id="oerr" role="alert"></div>${S.has_key ? `<div class="ok-text">A key is already saved. You can continue.</div>` : ""}`,
     `<h2 id="mt">Microphone and languages</h2><p>Say something. The bar should move.</p><div class="meter" style="margin-top:14px"><i id="olvl"></i></div>
      <select class="input" id="omic" aria-label="Microphone">${opts([["", "System default microphone"], ...S.mics.map((m) => [m, m])], S.settings.microphone)}</select><p style="margin-top:18px">Which languages do you speak?</p>${langChips("olangs")}`,
@@ -773,14 +738,14 @@ function onboarding(n = 0) {
   ];
   dialog(`<div class="steps">Step ${n + 1} of 3</div>${bodies[n]}<div class="foot">${n ? `<button class="btn far" id="oback">Back</button>` : ""}<button class="btn primary" id="onext">${n === 2 ? "Start using Voxly" : "Continue"}</button></div>`);
   if (n) $("#oback").onclick = () => onboarding(n - 1);
-  if (n === 0) { $("#oget").onclick = () => api("open_url", { url: "https://console.groq.com/keys" }); $("#of").onsubmit = (e) => { e.preventDefault(); $("#onext").click(); }; $("#okey").focus(); }
+  if (n === 0) { ownRow(); $("#oget").onclick = () => api("open_url", { url: "https://console.groq.com/keys" }); $("#of").onsubmit = (e) => { e.preventDefault(); $("#onext").click(); }; $("#okey").focus(); }
   if (n === 1) { startMic($("#omic").value, $("#olvl"), null); bindLangs("olangs"); $("#omic").onchange = (e) => { stopMic(); save((s) => (s.microphone = e.target.value), true); startMic(e.target.value, $("#olvl"), null); }; }
   if (n === 2) $("#otry").focus();
   $("#onext").onclick = async () => {
     const b = $("#onext");
     if (n === 0) {
       const k = $("#okey").value.trim();
-      if (!k && !S.has_key) { $("#oerr").textContent = "Paste your Groq key to continue."; return $("#okey").focus(); }
+      if (!k && !S.has_key && !(ownState && (ownState.installed || ownState.busy))) { $("#oerr").textContent = "Download the speech model or paste a Groq key to continue."; return $("#okey").focus(); }
       if (k) {
         b.disabled = true; b.textContent = "Checking…";
         try { S = await api("key_set", { key: k }); } catch (e) { $("#oerr").textContent = String(e); b.disabled = false; b.textContent = "Continue"; return; }
@@ -819,7 +784,7 @@ const VIEWS = { home: viewHome, history: viewHistory, dictionary: viewDictionary
   const [p, sub] = location.hash.slice(1).split("/");
   go(p || "home", sub);
   update().catch(() => {});
-  if (!S.settings.onboarded || !S.has_key) onboarding(0);
+  if (!S.settings.onboarded || !(S.has_key || S.own_ready)) onboarding(0);
   document.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey || e.metaKey) || $("#layer").innerHTML) return;
     if (/^[1-5]$/.test(e.key)) { e.preventDefault(); go(PAGES[e.key - 1][0]); }

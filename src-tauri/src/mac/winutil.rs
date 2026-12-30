@@ -15,6 +15,8 @@ pub struct Foreground {
     pub exe: String,
     pub path: String,
     pub title: String,
+    /// Имя программы без .exe — для таблицы способов вставки; на Mac везде Cmd+V.
+    pub class: String,
 }
 
 /// Имя программы в том же виде, что и в Windows («Chrome.exe»): по нему выбираются стили и узнаются браузеры.
@@ -49,7 +51,9 @@ pub fn foreground() -> Foreground {
         let title = win.as_ref().map(|w| w.str("AXTitle")).unwrap_or_default();
         let id = win.and_then(|w| w.window_id()).or_else(|| on_screen().into_iter().find(|w| w.pid == pid && w.layer == 0).map(|w| w.id));
         let path = app.bundleURL().and_then(|u| u.path()).map(|p| p.to_string()).unwrap_or_default();
-        Foreground { hwnd: id.unwrap_or(0) as isize, exe: exe_name(&app), path, title }
+        let exe = exe_name(&app);
+        let class = exe.trim_end_matches(".exe").to_string();
+        Foreground { hwnd: id.unwrap_or(0) as isize, exe, path, title, class }
     })
 }
 
@@ -81,6 +85,16 @@ pub fn foreground_fullscreen() -> bool {
 
 pub fn send_ctrl(letter: u8) {
     crate::input::command(letter);
+}
+
+/// Нажать клавиши вставки: на Mac всё через Cmd+V.
+pub fn send_paste(_method: crate::clip::PasteMethod) {
+    crate::input::command(b'V');
+}
+
+/// Окна администратора бывают только в Windows.
+pub fn target_is_higher() -> bool {
+    false
 }
 
 pub use crate::input::tap;

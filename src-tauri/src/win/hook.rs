@@ -59,6 +59,10 @@ unsafe extern "system" fn kbd_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         let ours = kb.dwExtraInfo == OWN_INPUT;
         // фальшивый LCtrl от AltGr (scan 0x21D) не считаем
         let altgr_ctrl = kb.vkCode as u16 == VK_LCONTROL && kb.scanCode & 0x200 != 0;
+        // при записи сочетания прячем его и от окна настроек: иначе правый Alt сохранялся как левый Ctrl
+        if altgr_ctrl && CAPTURE.load(Ordering::Relaxed) {
+            return 1;
+        }
         if !ours && !altgr_ctrl && (!injected || ALLOW_INJECTED.load(Ordering::Relaxed)) {
             if handle(kb.vkCode as u16, kb.scanCode, wparam as u32 == WM_KEYDOWN || wparam as u32 == WM_SYSKEYDOWN) {
                 return 1;
@@ -70,6 +74,21 @@ unsafe extern "system" fn kbd_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
+        let m = &*(lparam as *const MSLLHOOKSTRUCT);
+        let side = if m.mouseData >> 16 == 1 { VK_XBUTTON1 } else { VK_XBUTTON2 };
+        let button = match wparam as u32 {
+            WM_MBUTTONDOWN => Some((VK_MBUTTON, true)),
+            WM_MBUTTONUP => Some((VK_MBUTTON, false)),
+            WM_XBUTTONDOWN => Some((side, true)),
+            WM_XBUTTONUP => Some((side, false)),
+            _ => None,
+        };
+        let real = m.flags & LLMHF_INJECTED == 0 || ALLOW_INJECTED.load(Ordering::Relaxed);
+        if let Some((vk, down)) = button.filter(|(vk, _)| real && (CAPTURE.load(Ordering::Relaxed) || bound(*vk))) {
+            if handle(vk, 0, down) {
+                return 1;
+            }
+        }
         if matches!(wparam as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
             clicked();
         }
