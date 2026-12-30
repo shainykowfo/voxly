@@ -101,6 +101,13 @@ pub fn paste(text: &str, keep: bool) -> Result<PasteEnd, String> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_always_pastes_with_cmd_v() {
+        assert_eq!(method_for("Terminal", ""), PasteMethod::CmdV);
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn paste_method_by_program() {
         // mintty и PuTTY: Shift+Insert
@@ -125,6 +132,5 @@ mod tests {
         }
         // класс важнее имени: окно mintty, запущенное под другим exe
         assert_eq!(method_for("bash.exe", "mintty"), PasteMethod::ShiftInsert);
-        let _ = PasteMethod::CmdV;
     }
 }
