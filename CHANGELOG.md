@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.2
+
+- Touching another key while you hold the dictation key and talk no longer throws the recording away. Only AltGr combinations typed at once, like AltGr+Q, still cancel it
+- In double-tap mode a single tap used to stop listening without a word. Now Voxly says what to do: hold the key while you talk, or tap it twice
+- The log says why a recording was cancelled
+
 ## 0.8.1
 
 - "Learn words I correct" no longer remembers a half-finished edit or a typo: everyday words are never relearned, and a fix counts only after you have stopped changing it

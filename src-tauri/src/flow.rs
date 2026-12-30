@@ -23,6 +23,8 @@ const TAP_HOLD_MS: u64 = 400;
 const DOUBLE_HOLD_MS: u64 = 320;
 /// Двойной тап: сколько ждём второе нажатие.
 const DOUBLE_WAIT_MS: u64 = 450;
+/// Рация: другая клавиша отменяет запись только в это первое время.
+const OTHER_KEY_MS: u128 = 1000;
 /// После отпускания рации пишем ещё немного, чтобы не обрезать последнее слово.
 const TAIL_MS: u64 = 250;
 /// Столько ждём, если речь уже кончилась.
@@ -268,14 +270,19 @@ fn stop(core: &CoreRef) -> Option<(Option<audio::Recorded>, Option<Session>)> {
     Some(out)
 }
 
-fn cancel(app: &AppHandle, core: &CoreRef) {
-    if stop(core).is_some() {
+/// Запись выброшена. Причина всегда в журнале: раньше потерянную диктовку нельзя было объяснить.
+fn cancel(app: &AppHandle, core: &CoreRef, why: &str) {
+    if let Some((rec, _)) = stop(core) {
+        log::log(&format!("cancel: {why}, {} ms", rec.map_or(0, |r| r.duration_ms)));
         overlay(app, core, "hidden", "", true);
     }
 }
 
 fn finish(app: &AppHandle, core: &CoreRef) {
-    let Some((Some(rec), Some(sess))) = stop(core) else { return overlay(app, core, "hidden", "", false) };
+    let Some((Some(rec), Some(sess))) = stop(core) else {
+        log::log("finish: no recording");
+        return overlay(app, core, "hidden", "", false);
+    };
     log::log(&format!("finish: {} ms, peak {:.4}, {}", rec.duration_ms, rec.peak_rms, if sess.latched { "hands" } else { "hold" }));
     if rec.duration_ms < MIN_MS {
         return overlay(app, core, "hidden", "", false);
@@ -1007,7 +1014,8 @@ fn arm_double_tap(app: &AppHandle, core: &CoreRef, sid: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(DOUBLE_WAIT_MS));
         if core.session.lock().unwrap().as_ref().is_some_and(|s| s.id == sid && s.tap_pending) {
-            cancel(&app, &core);
+            cancel(&app, &core, "single tap");
+            flash(&app, &core, "info", "Hold the key while you talk, or tap it twice", 2600);
         }
     });
 }
@@ -1021,6 +1029,12 @@ fn latched_stops(on_down: bool, modifier_key: bool, other_key: bool) -> bool {
     } else {
         !other_key
     }
+}
+
+/// Другая клавиша при зажатой AltGr: в первый миг это символ (AltGr+Q = @), и записи быть не должно.
+/// Позже человек уже говорит: случайная клавиша не должна выбросить его слова.
+fn other_key_cancels(held_ms: u128) -> bool {
+    held_ms < OTHER_KEY_MS
 }
 
 /// Хвост после отпускания рации: пишем ещё TAIL_MS и только потом finish,
@@ -1138,12 +1152,12 @@ fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
                 if let Some(s) = core.session.lock().unwrap().as_mut() {
                     s.other_key = true;
                 }
-            } else if matches!(live, Some((_, false, ..))) {
+            } else if matches!(live, Some((_, false, _, held)) if other_key_cancels(held)) {
                 // AltGr+клавиша в рации — набор символа, а не диктовка
-                cancel(app, core);
+                cancel(app, core, "another key");
             }
         }
-        HotEvent::Esc => cancel(app, core),
+        HotEvent::Esc => cancel(app, core, "Esc"),
         HotEvent::Enter => finish(app, core),
         HotEvent::Captured(name) => {
             // одиночную букву не сохраняем: она срабатывала бы при каждом наборе текста
@@ -1219,6 +1233,12 @@ mod tests {
         assert!(latched_stops(false, true, false));
         // за время нажатия был AltGr+Q (OtherKey) — запись продолжается
         assert!(!latched_stops(false, true, true));
+    }
+
+    #[test]
+    fn other_key_cancels_only_at_the_start() {
+        assert!(other_key_cancels(80)); // AltGr+Q = @
+        assert!(!other_key_cancels(12_000)); // человек говорит 12 секунд и задел клавишу
     }
 
     #[test]
