@@ -76,7 +76,7 @@ fn put_text(text: &str) -> Result<u32, String> {
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         pb.clearContents();
-        if !pb.setString_forType(&NSString::from_str(text), NSPasteboardTypeString) {
+        if !pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString }) {
             return Err("Could not put text on the clipboard".into());
         }
         Ok(pb.changeCount() as u32)
