@@ -52,7 +52,11 @@ jobs:
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-      - run: npx tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
+      # Packaging the macOS disk image sometimes fails with "Resource busy". The second try reuses the finished build.
+      - shell: bash
+        run: |
+          build() { npx tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.args }}; }
+          build || { sleep 30; build; }
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
