@@ -63,6 +63,16 @@ pub fn hush() {
 /// Вернуть звук. Если человек включил его сам, ничего не изменится.
 pub fn restore() {
     GEN.fetch_add(1, Ordering::SeqCst);
+    unhush();
+}
+
+/// То же, но не ждать звуковую систему: из-за неё не должна зависнуть клавиша диктовки.
+pub fn restore_soon() {
+    GEN.fetch_add(1, Ordering::SeqCst);
+    std::thread::spawn(unhush);
+}
+
+fn unhush() {
     if let Some(dev) = HELD.lock().unwrap().take() {
         sys::unmute(&dev);
         mark(None);

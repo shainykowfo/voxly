@@ -1,9 +1,10 @@
 //! Глобальные сочетания (сам перехват — win/hook.rs и mac/hook.rs): переназначаемые сочетания, Esc и Enter во время записи,
 //! запись сочетания из настроек, печатные сниппеты по маркер-клавише.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use crate::keys::*;
 
 #[cfg_attr(windows, path = "win/hook.rs")]
@@ -60,12 +61,29 @@ pub static ALLOW_INJECTED: AtomicBool = AtomicBool::new(false);
 /// Метка наших собственных SendInput (Ctrl+V), чтобы хук их не считал.
 pub const OWN_INPUT: usize = 0x564F58;
 
-static TX: OnceLock<Sender<HotEvent>> = OnceLock::new();
+/// Событие и миг, когда человек на самом деле нажал или отпустил клавишу: удержание считаем по нему, а не по времени обработки.
+pub type Tx = Sender<(HotEvent, Instant)>;
+static TX: OnceLock<Tx> = OnceLock::new();
+/// На сколько мс позже самой клавиши система позвала перехват.
+static LATE: AtomicU64 = AtomicU64::new(0);
+/// Зажатая клавиша шлёт повторы самое редкое раз в секунду. Новое нажатие после такого перерыва значит,
+/// что отпускание до нас не дошло: под нагрузкой Windows не ждёт перехват дольше 0,3–1 с.
+const REPEAT_GAP_MS: u64 = 1300;
 static BINDINGS: Mutex<Vec<(Action, Binding)>> = Mutex::new(Vec::new());
 static EXPANSIONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+#[derive(Default)]
 struct State {
     down: HashSet<u16>,
+    /// Когда клавиша была нажата, повторена или отпущена в последний раз.
+    seen: HashMap<u16, u64>,
+    /// Когда клавиша последний раз сменила состояние.
+    turned: HashMap<u16, u64>,
+    /// Клавиши, нажатые другой программой: их не считаем, и сверка их не трогает.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    foreign: HashSet<u16>,
+    /// После обработки послать пустую клавишу, чтобы Win или Alt не открыли меню.
+    mask: bool,
     engaged: Option<(Action, Binding)>,
     trig: Option<(u16, Action)>,
     swallow_up: HashSet<u16>,
@@ -80,6 +98,81 @@ static ST: Mutex<Option<State>> = Mutex::new(None);
 fn prune(st: &mut State, except: u16, is_down: impl Fn(u16) -> bool) {
     let State { down, swallow_up, .. } = st;
     down.retain(|k| *k == except || swallow_up.contains(k) || is_down(*k));
+    settle(st);
+}
+
+/// Клавиши сработавшего сочетания больше не зажаты: сообщить об отпускании. true — среди них была Win или Alt.
+fn settle(st: &mut State) -> bool {
+    let Some((a, b)) = st.engaged.clone().filter(|(_, b)| b.trigger.is_none() && !mods_ok(b, &st.down)) else { return false };
+    st.engaged = None;
+    send(HotEvent::Up(a));
+    b.mods.iter().any(|m| matches!(*m, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU))
+}
+
+/// Мс от запуска программы.
+fn clock() -> u64 {
+    static T0: OnceLock<Instant> = OnceLock::new();
+    T0.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+// ---------- сверка с настоящими клавишами ----------
+
+/// Сколько настоящее состояние должно держаться, прежде чем верим ему, а не перехвату.
+#[cfg(any(windows, test))]
+const MISS_MS: u64 = 120;
+/// Перехват считает клавишу нажатой, а она давно отпущена: порядок событий уже не важен.
+#[cfg(any(windows, test))]
+const MISS_LONG_MS: u64 = 1500;
+
+/// Пропустил ли перехват нажатие или отпускание. known — что знает он, real — что на самом деле; второе число — с какого времени.
+#[cfg(any(windows, test))]
+fn missed(known: (bool, u64), real: (bool, u64), now: u64) -> bool {
+    let settled = now.saturating_sub(real.1) >= MISS_MS;
+    known.0 != real.0 && settled && (real.1 > known.1 || (known.0 && now.saturating_sub(known.1) >= MISS_LONG_MS))
+}
+
+/// Клавиши, за которыми следим: модификаторы наших сочетаний, а во время записи ещё и Esc.
+#[cfg(any(windows, test))]
+fn watched() -> Vec<u16> {
+    let mut v = vec![];
+    for (_, b) in BINDINGS.lock().unwrap().iter() {
+        for m in &b.mods {
+            match *m {
+                VK_CONTROL => v.extend([VK_LCONTROL, VK_RCONTROL]),
+                VK_MENU => v.extend([VK_LMENU, VK_RMENU]),
+                VK_SHIFT => v.extend([VK_LSHIFT, VK_RSHIFT]),
+                m => v.push(m),
+            }
+        }
+    }
+    if RECORDING.load(Ordering::Relaxed) {
+        v.push(VK_ESCAPE);
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// Один проход сверки: что перехват пропустил. real помнит настоящее состояние клавиш между проходами.
+#[cfg(any(windows, test))]
+fn find_missed(real: &mut HashMap<u16, (bool, u64)>, now: u64, is_down: impl Fn(u16) -> bool) -> Vec<(u16, bool)> {
+    let keys = watched();
+    let guard = ST.lock().unwrap();
+    let mut out = vec![];
+    for vk in keys {
+        let on = is_down(vk);
+        let r = real.entry(vk).or_insert((on, 0));
+        if r.0 != on {
+            *r = (on, now);
+        }
+        let known = guard.as_ref().map_or((false, 0), |st| (st.down.contains(&vk), st.turned.get(&vk).copied().unwrap_or(0)));
+        // проглоченную клавишу система не видит, чужую не считаем
+        let skip = guard.as_ref().is_some_and(|st| st.swallow_up.contains(&vk) || st.foreign.contains(&vk));
+        if !skip && missed(known, *r, now) {
+            out.push((vk, on));
+        }
+    }
+    out
 }
 
 /// Клик перенёс каретку: слово для сниппета и место прошлой вставки больше не годятся.
@@ -94,7 +187,8 @@ fn clicked() {
 
 fn send(e: HotEvent) {
     if let Some(tx) = TX.get() {
-        let _ = tx.send(e);
+        let now = Instant::now();
+        let _ = tx.send((e, now.checked_sub(Duration::from_millis(LATE.load(Ordering::Relaxed))).unwrap_or(now)));
     }
 }
 
@@ -365,9 +459,30 @@ fn mods_exact(b: &Binding, down: &HashSet<u16>) -> bool {
 
 /// true — проглотить клавишу.
 fn handle(vk: u16, scan: u32, down: bool) -> bool {
-    let mut guard = ST.lock().unwrap();
-    let st = guard.get_or_insert_with(|| State { down: HashSet::new(), engaged: None, trig: None, swallow_up: HashSet::new(), captured: vec![], word: String::new(), word_hwnd: 0 });
+    let (eat, mask) = {
+        let mut guard = ST.lock().unwrap();
+        let st = guard.get_or_insert_with(State::default);
+        let eat = step(st, vk, scan, down);
+        (eat, std::mem::take(&mut st.mask))
+    };
+    // только без замка: пока Windows рассылает нашу клавишу, она может позвать перехват ещё раз в этом же потоке
+    if mask {
+        mask_menu();
+    }
+    eat
+}
+
+fn step(st: &mut State, vk: u16, scan: u32, down: bool) -> bool {
+    let now = clock().saturating_sub(LATE.load(Ordering::Relaxed));
+    if down && st.down.contains(&vk) && now.saturating_sub(st.seen.get(&vk).copied().unwrap_or(now)) > REPEAT_GAP_MS {
+        step(st, vk, scan, false);
+        st.mask = false;
+    }
     let was_down = st.down.contains(&vk);
+    st.seen.insert(vk, now);
+    if was_down != down {
+        st.turned.insert(vk, now);
+    }
     if down {
         prune(st, vk, os::is_down);
         st.down.insert(vk);
@@ -388,9 +503,7 @@ fn handle(vk: u16, scan: u32, down: bool) -> bool {
             CAPTURE_GEN.fetch_add(1, Ordering::SeqCst);
             CAPTURE.store(false, Ordering::Relaxed);
             send(HotEvent::Captured(name));
-            if matches!(vk, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU) {
-                mask_menu();
-            }
+            st.mask = matches!(vk, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU);
         }
         return true;
     }
@@ -405,16 +518,10 @@ fn handle(vk: u16, scan: u32, down: bool) -> bool {
             }
             return true;
         }
-        if let Some((a, b)) = st.engaged.clone() {
-            if b.trigger.is_none() && !mods_ok(&b, &st.down) {
-                st.engaged = None;
-                if b.mods.iter().any(|m| matches!(*m, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU)) {
-                    mask_menu();
-                }
-                send(HotEvent::Up(a));
-            }
+        if st.engaged.is_some() {
+            st.mask = settle(st);
         } else if matches!(vk, VK_LWIN | VK_RWIN) && RECORDING.load(Ordering::Relaxed) {
-            mask_menu();
+            st.mask = true;
         }
         return false;
     }
@@ -528,7 +635,7 @@ mod tests {
     use std::sync::mpsc::{channel, Receiver};
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
-    static TEST_RX: Mutex<Option<Receiver<HotEvent>>> = Mutex::new(None);
+    static TEST_RX: Mutex<Option<Receiver<(HotEvent, Instant)>>> = Mutex::new(None);
 
     fn setup() -> std::sync::MutexGuard<'static, ()> {
         let g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -549,7 +656,77 @@ mod tests {
     }
 
     fn events() -> Vec<HotEvent> {
-        TEST_RX.lock().unwrap().as_ref().unwrap().try_iter().collect()
+        TEST_RX.lock().unwrap().as_ref().unwrap().try_iter().map(|(e, _)| e).collect()
+    }
+
+    /// Клавиша молчит уже ms: повторов нет, отпускание потерялось.
+    fn silent_for(vk: u16, ms: u64) {
+        while clock() < ms {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ST.lock().unwrap().as_mut().unwrap().seen.insert(vk, clock() - ms);
+    }
+
+    #[test]
+    fn lost_release_does_not_jam_a_key() {
+        let _g = setup();
+        set_bindings(vec![(Action::Dictate, "RAlt".into())]);
+        // отпускание RAlt не дошло: следующее нажатие заканчивает старую запись и начинает новую
+        handle(VK_RMENU, 0, true);
+        silent_for(VK_RMENU, REPEAT_GAP_MS + 100);
+        handle(VK_RMENU, 0, true);
+        handle(VK_RMENU, 0, false);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate), HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate)]);
+        // обычный автоповтор ничего не меняет
+        handle(VK_RMENU, 0, true);
+        handle(VK_RMENU, 0, true);
+        handle(VK_RMENU, 0, false);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate)]);
+        // отпускание Esc не дошло: следующий Esc всё равно отменяет запись
+        RECORDING.store(true, Ordering::Relaxed);
+        assert!(handle(VK_ESCAPE, 0, true));
+        assert!(handle(VK_ESCAPE, 0, true));
+        assert_eq!(events(), vec![HotEvent::Esc]);
+        silent_for(VK_ESCAPE, REPEAT_GAP_MS + 100);
+        assert!(handle(VK_ESCAPE, 0, true));
+        RECORDING.store(false, Ordering::Relaxed);
+        assert_eq!(events(), vec![HotEvent::Esc]);
+    }
+
+    #[test]
+    fn cleaning_stuck_keys_ends_the_recording() {
+        let _g = setup();
+        set_bindings(vec![(Action::Dictate, "RAlt".into())]);
+        handle(VK_RMENU, 0, true);
+        prune(ST.lock().unwrap().as_mut().unwrap(), 0, |_| false);
+        handle(VK_RMENU, 0, true);
+        assert_eq!(events(), vec![HotEvent::Down(Action::Dictate), HotEvent::Up(Action::Dictate), HotEvent::Down(Action::Dictate)]);
+    }
+
+    #[test]
+    fn real_keys_beat_a_deaf_hook() {
+        // перехват: нажата в 1000; на самом деле отпущена в 3000
+        assert!(!missed((true, 1000), (false, 3000), 3050)); // ещё может прийти
+        assert!(missed((true, 1000), (false, 3000), 3130));
+        // только что нажали: Windows ещё не отметила клавишу у себя
+        assert!(!missed((true, 1000), (false, 200), 1100));
+        assert!(missed((true, 1000), (false, 200), 2500));
+        // нажатие не дошло
+        assert!(missed((false, 1000), (true, 5000), 5130));
+        assert!(!missed((false, 5010), (true, 5000), 9000)); // отпускание дошло раньше, чем обновилась система
+        assert!(!missed((true, 1000), (true, 1010), 9000));
+
+        let _g = setup();
+        set_bindings(vec![(Action::Dictate, "RAlt".into())]);
+        handle(VK_RMENU, 0, true);
+        let (t, mut real) = (clock() + 10, HashMap::new());
+        assert!(find_missed(&mut real, t, |_| true).is_empty());
+        assert!(find_missed(&mut real, t + 3000, |_| false).is_empty());
+        assert_eq!(find_missed(&mut real, t + 3130, |_| false), vec![(VK_RMENU, false)]);
+        // клавишу зажала другая программа: диктовку не начинаем
+        handle(VK_RMENU, 0, false);
+        ST.lock().unwrap().as_mut().unwrap().foreign.insert(VK_RMENU);
+        assert!(find_missed(&mut real, t + 9000, |_| true).is_empty() && find_missed(&mut real, t + 9500, |_| true).is_empty());
     }
 
     #[test]

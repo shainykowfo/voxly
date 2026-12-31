@@ -110,7 +110,7 @@ unsafe extern "C" fn callback(_proxy: *mut c_void, kind: u32, ev: EventRef, _use
     }
 }
 
-pub fn start(tx: Sender<HotEvent>) {
+pub fn start(tx: Tx) {
     let _ = TX.set(tx);
     std::thread::Builder::new()
         .name("hooks".into())

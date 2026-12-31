@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.3
+
+- Fixed: on a busy computer Voxly could keep recording after you let go of the key, ignore Esc for seconds and then throw the text away. The keys no longer wait for the little window, and how long you held the key is measured by the key itself
+- If Windows loses the moment you let go of the key, Voxly notices within a fraction of a second and finishes the recording
+- A key that Windows reported as pressed forever no longer blocks dictation until a restart
+
 ## 0.8.2
 
 - Touching another key while you hold the dictation key and talk no longer throws the recording away. Only AltGr combinations typed at once, like AltGr+Q, still cancel it

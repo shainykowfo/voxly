@@ -78,12 +78,7 @@ pub fn win_hwnd(app: &AppHandle, label: &str) -> Option<(tauri::WebviewWindow, i
 }
 
 /// Внизу по центру монитора, где курсор.
-fn place(app: &AppHandle, core: &Core, w: &tauri::WebviewWindow) {
-    let lift = match core.settings.lock().unwrap().pill_position.as_str() {
-        "raised" => 72.0,
-        "high" => 200.0,
-        _ => 6.0,
-    };
+fn place(app: &AppHandle, lift: f64, w: &tauri::WebviewWindow) {
     let at_cursor = app.cursor_position().ok().and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten());
     if let Some(m) = at_cursor.or_else(|| w.primary_monitor().ok().flatten()) {
         let wa = m.work_area();
@@ -94,18 +89,62 @@ fn place(app: &AppHandle, core: &Core, w: &tauri::WebviewWindow) {
     }
 }
 
+/// Что показать плашке.
+struct Pill {
+    gen: u64,
+    state: String,
+    msg: String,
+    sound: bool,
+    lift: f64,
+}
+
 /// Состояния: hidden | idle | rec | hands | proc | done | err | info.
+/// Окно рисует отдельный поток. Раньше его ждал поток клавиш: на загруженном компьютере окно отвечало через секунды,
+/// и всё это время отпускание клавиши и Esc лежали в очереди, а запись не заканчивалась.
 pub fn overlay(app: &AppHandle, core: &Core, state: &str, msg: &str, sound: bool) {
-    let gen = OV_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    let (idle, sounds) = {
+    static TX: Mutex<Option<std::sync::mpsc::Sender<Pill>>> = Mutex::new(None);
+    let (idle, sounds, lift) = {
         let s = core.settings.lock().unwrap();
-        (s.pill_idle, s.sounds)
+        (s.pill_idle, s.sounds, match s.pill_position.as_str() {
+            "raised" => 72.0,
+            "high" => 200.0,
+            _ => 6.0,
+        })
     };
     let state = if state == "hidden" && idle { "idle" } else { state };
+    // под одним замком: номер, состояние и очередь идут в одном порядке, даже если плашку меняют два потока сразу
+    let mut tx = TX.lock().unwrap();
+    let gen = OV_GEN.fetch_add(1, Ordering::Relaxed) + 1;
     *core.overlay_state.lock().unwrap() = state.to_string();
-    let _ = app.emit_to("overlay", "overlay-state", json!({"state": state, "msg": msg, "sound": sound && sounds}));
+    let tx = tx.get_or_insert_with(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Pill>();
+        let app = app.clone();
+        std::thread::spawn(move || {
+            while let Ok(mut p) = rx.recv() {
+                let t = Instant::now();
+                loop {
+                    let _ = app.emit_to("overlay", "overlay-state", json!({"state": p.state, "msg": p.msg, "sound": p.sound}));
+                    // отстали: двигать окно нужно только под последнее состояние
+                    match rx.try_recv() {
+                        Ok(next) => p = next,
+                        Err(_) => break,
+                    }
+                }
+                draw(&app, &p);
+                if t.elapsed() > Duration::from_millis(700) {
+                    log::log(&format!("pill: the window answered in {} ms", t.elapsed().as_millis()));
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.send(Pill { gen, state: state.into(), msg: msg.into(), sound: sound && sounds, lift });
+}
+
+fn draw(app: &AppHandle, p: &Pill) {
     let Some((w, hwnd)) = win_hwnd(app, "overlay") else { return };
-    if state == "hidden" || (state == "idle" && winutil::foreground_fullscreen()) {
+    if p.state == "hidden" || (p.state == "idle" && winutil::foreground_fullscreen()) {
+        let gen = p.gen;
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(240));
             if OV_GEN.load(Ordering::Relaxed) == gen {
@@ -114,7 +153,7 @@ pub fn overlay(app: &AppHandle, core: &Core, state: &str, msg: &str, sound: bool
         });
         return;
     }
-    place(app, core, &w);
+    place(app, p.lift, &w);
     winutil::show_noactivate(hwnd);
 }
 
@@ -192,7 +231,8 @@ fn update_grabs(core: &Core) {
     hook::ENTER_GRAB.store(rec && latched && core.settings.lock().unwrap().enter_stops, Ordering::Relaxed);
 }
 
-fn begin(app: &AppHandle, core: &CoreRef) {
+/// at — когда нажали клавишу.
+fn begin(app: &AppHandle, core: &CoreRef, at: Instant) {
     let mut phase = core.phase.lock().unwrap();
     if *phase != Phase::Idle {
         return;
@@ -224,7 +264,7 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     *core.session.lock().unwrap() = Some(Session {
         id: sid,
         ahead,
-        pressed: Instant::now(),
+        pressed: at,
         latched: false,
         tap_pending: false,
         tail: false,
@@ -235,6 +275,8 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     });
     drop(phase);
     update_grabs(core);
+    #[cfg(debug_assertions)]
+    stall(app);
     overlay(app, core, "rec", "", true);
     start_level_pump(app.clone(), core.clone());
     if core.s().mute_audio {
@@ -243,6 +285,14 @@ fn begin(app: &AppHandle, core: &CoreRef) {
     let http = core.http.clone();
     if !key.is_empty() {
         tauri::async_runtime::spawn(async move { groq::warm(&http, &key).await });
+    }
+}
+
+/// Проверка: VOXLY_TEST_STALL=мс — окно «замирает» в начале каждой записи, как на загруженном компьютере.
+#[cfg(debug_assertions)]
+fn stall(app: &AppHandle) {
+    if let Some(ms) = std::env::var("VOXLY_TEST_STALL").ok().and_then(|v| v.parse().ok()) {
+        let _ = app.run_on_main_thread(move || std::thread::sleep(Duration::from_millis(ms)));
     }
 }
 
@@ -265,7 +315,7 @@ fn stop(core: &CoreRef) -> Option<(Option<audio::Recorded>, Option<Session>)> {
     let out = (core.recorder.stop(), core.session.lock().unwrap().take());
     *phase = Phase::Idle;
     drop(phase);
-    quiet::restore();
+    quiet::restore_soon();
     update_grabs(core);
     Some(out)
 }
@@ -1074,7 +1124,8 @@ fn schedule_tail(app: &AppHandle, core: &CoreRef, sid: u64) {
     });
 }
 
-fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
+/// at — когда клавишу нажали или отпустили на самом деле: очередь и нагрузка удержание не меняют.
+fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent, at: Instant) {
     // новое нажатие во время хвоста: отложенный finish отменяем, запись продолжается
     if matches!(ev, HotEvent::Down(_)) {
         if let Some(s) = core.session.lock().unwrap().as_mut() {
@@ -1085,12 +1136,12 @@ fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
         }
     }
     // идёт запись: (номер, без рук, ждём второй тап, сколько держат)
-    let live = core.session.lock().unwrap().as_ref().map(|s| (s.id, s.latched, s.tap_pending, s.pressed.elapsed().as_millis()));
+    let live = core.session.lock().unwrap().as_ref().map(|s| (s.id, s.latched, s.tap_pending, at.saturating_duration_since(s.pressed).as_millis()));
     let tap_once = core.s().tap_once();
     let modifier_key = hook::parse(&core.s().hotkeys.dictate).is_some_and(|b| b.trigger.is_none());
     match ev {
         HotEvent::Down(Action::Dictate) => match live {
-            None => begin(app, core),
+            None => begin(app, core, at),
             Some((_, _, true, _)) => latch(app, core), // второй тап — без рук
             Some((_, true, ..)) => {
                 if latched_stops(true, modifier_key, false) {
@@ -1137,7 +1188,7 @@ fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
         },
         HotEvent::Down(Action::HandsFree) => match live {
             None => {
-                begin(app, core);
+                begin(app, core, at);
                 if core.recording() {
                     latch(app, core);
                 }
@@ -1184,11 +1235,15 @@ fn on_hot(app: &AppHandle, core: &CoreRef, ev: HotEvent) {
     }
 }
 
-pub fn run_controller(app: AppHandle, core: CoreRef, rx: std::sync::mpsc::Receiver<HotEvent>) {
+pub fn run_controller(app: AppHandle, core: CoreRef, rx: std::sync::mpsc::Receiver<(HotEvent, Instant)>) {
     let (app2, core2) = (app.clone(), core.clone());
     std::thread::spawn(move || {
-        while let Ok(ev) = rx.recv() {
-            on_hot(&app, &core, ev);
+        while let Ok((ev, at)) = rx.recv() {
+            let late = at.elapsed().as_millis();
+            if late > 500 {
+                log::log(&format!("keys: an event waited {late} ms"));
+            }
+            on_hot(&app, &core, ev, at);
         }
     });
     // предел длины записи
