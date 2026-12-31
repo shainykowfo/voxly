@@ -216,3 +216,6 @@ pub fn ask_permission() {
     trusted(true);
     let _ = open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
 }
+
+/// Нужно только на Windows.
+pub fn stay_quick() {}

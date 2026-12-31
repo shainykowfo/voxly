@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.4
+
+- Fixed: when the computer was busy with other work, a three-second phrase could take 4 to 17 seconds. If the speech model on the computer has no answer after 1.5 seconds and you have a Groq key, Voxly takes whichever comes first, its own text or the one from Groq
+- Voxly gets processor time ahead of background work, and Windows no longer slows it down to save power
+
 ## 0.8.3
 
 - Fixed: on a busy computer Voxly could keep recording after you let go of the key, ignore Esc for seconds and then throw the text away. The keys no longer wait for the little window, and how long you held the key is measured by the key itself

@@ -293,6 +293,21 @@ pub fn autostart_enabled() -> bool {
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == 0 }
 }
 
+/// На занятом компьютере распознавание не должно стоять в общей очереди: в покое Voxly процессор не занимает,
+/// а работает доли секунды. Экономный режим Windows для программ без окна тоже отключаем.
+pub fn stay_quick() {
+    use windows_sys::Win32::System::Threading::*;
+    let calm = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED, StateMask: 0 };
+    unsafe {
+        let me = GetCurrentProcess();
+        let a = SetPriorityClass(me, ABOVE_NORMAL_PRIORITY_CLASS);
+        let b = SetProcessInformation(me, ProcessPowerThrottling, (&raw const calm).cast(), std::mem::size_of_val(&calm) as u32);
+        if a == 0 || b == 0 {
+            crate::log::log(&format!("priority: {a} {b}"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

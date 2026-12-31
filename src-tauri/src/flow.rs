@@ -621,6 +621,36 @@ async fn own_words(core: &Core, whole: &[f32], ahead: &Ahead) -> Result<Own, Str
     Ok((std::mem::take(&mut parts.words), std::mem::take(&mut parts.holes)))
 }
 
+/// Сколько ждать своего распознавателя, прежде чем взять готовый ответ Whisper. Обычно хватает 0,2–0,7 с.
+const PATIENCE: Duration = Duration::from_millis(1500);
+
+enum Ear<O, C> {
+    Own(O),
+    Cloud(C),
+}
+
+/// Свой ответ, если он успел; потом — чей раньше. Облако без годного ответа (`None`) — ждём свой.
+async fn sooner<O, C>(own: impl std::future::Future<Output = O>, patience: Duration, cloud: impl std::future::Future<Output = Option<C>>) -> Ear<O, C> {
+    tokio::pin!(own);
+    if let Ok(o) = tokio::time::timeout(patience, &mut own).await {
+        return Ear::Own(o);
+    }
+    let other = tokio::select! {
+        biased;
+        o = &mut own => return Ear::Own(o),
+        c = cloud => c,
+    };
+    match other {
+        Some(c) => Ear::Cloud(c),
+        None => Ear::Own(own.await),
+    }
+}
+
+/// Ответу Whisper можно верить и без своего распознавателя: он не зациклен, не пуст и не придуман на шорохе.
+fn stands_alone(t: &Transcript, faint: bool) -> bool {
+    !t.looped && !t.text.trim().is_empty() && !text::is_hallucination(&t.text) && !(faint && text::count_words(&t.text) < 5)
+}
+
 /// Распознать диктовку. Русский и английский — на компьютере; Whisper помогает с другими языками и незнакомыми именами.
 async fn hear(core: &CoreRef, key: &str, whole: &[f32], sent: &[f32], ahead: &Ahead, ms: u64, title: &str, s: &Settings) -> Result<Transcript, Fail> {
     if !own_ready(core, s) {
@@ -634,7 +664,27 @@ async fn hear(core: &CoreRef, key: &str, whole: &[f32], sent: &[f32], ahead: &Ah
     let left: u32 = [groq::V3, groq::TURBO].iter().map(|m| core.quota.left(m, groq::now_ms()).map_or(100, |(l, _)| l)).sum();
     // пока дневной запас большой, спрашиваем сразу: если помощь понадобится, она уже готова
     let mut cloud = (!key.is_empty() && left > 60).then(|| ask(sent.to_vec()));
-    let (mut words, holes) = match own_words(core, whole, ahead).await {
+    let waited = sooner(own_words(core, whole, ahead), PATIENCE, async {
+        // компьютер занят: дальше выигрывает тот, кто ответит раньше
+        if cloud.is_none() && !key.is_empty() {
+            cloud = Some(ask(sent.to_vec()));
+        }
+        let t = match cloud.as_mut() {
+            Some(h) => h.await.ok().and_then(|r| r.ok()),
+            None => None,
+        };
+        cloud = None;
+        t.filter(|t| stands_alone(t, audio::faint(whole)))
+    })
+    .await;
+    let own = match waited {
+        Ear::Own(x) => x,
+        Ear::Cloud(t) => {
+            log::log(&format!("own: busy computer, whisper answered first, {} ms", t0.elapsed().as_millis()));
+            return Ok(t);
+        }
+    };
+    let (mut words, holes) = match own {
         Ok(x) => x,
         Err(e) => {
             log::log(&format!("own: {e}"));
@@ -1358,6 +1408,32 @@ mod tests {
             let (out, shape) = if style.id == "raw" { (raw.clone(), Shape::Plain) } else { refine(&core, if std::env::var("VOXLY_OFFLINE").is_ok() { "" } else { &key }, &s, &raw, style).await };
             println!("\n### {} {shape:?}, speech {heard} ms, total {} ms\nRAW {raw}\nOUT {out}", style.id, t0.elapsed().as_millis());
         }
+    }
+
+    #[tokio::test]
+    async fn slow_computer_does_not_hold_the_text() {
+        let after = |ms: u64, v: &'static str| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            v
+        };
+        let cloud = |ms: u64, v: Option<&'static str>| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            v
+        };
+        let p = Duration::from_millis(100);
+        assert!(matches!(sooner(after(10, "own"), p, cloud(0, Some("cloud"))).await, Ear::Own("own")), "свой успел");
+        assert!(matches!(sooner(after(3000, "own"), p, cloud(20, Some("cloud"))).await, Ear::Cloud("cloud")), "свой завис");
+        assert!(matches!(sooner(after(300, "own"), p, cloud(3000, Some("cloud"))).await, Ear::Own("own")), "облако медленнее");
+        assert!(matches!(sooner(after(300, "own"), p, cloud(0, None)).await, Ear::Own("own")), "облако не помогло");
+    }
+
+    #[test]
+    fn whisper_alone_must_be_trustworthy() {
+        let t = |text: &str, looped| Transcript { text: text.into(), lang: "ru".into(), looped, parts: vec![] };
+        assert!(stands_alone(&t("Привет", false), false));
+        assert!(!stands_alone(&t("Привет", false), true));
+        assert!(!stands_alone(&t(" ", false), false));
+        assert!(!stands_alone(&t("Проверь, пожалуйста, что там с заказом", true), false));
     }
 
     #[test]

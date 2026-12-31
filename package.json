@@ -1,6 +1,6 @@
 {
   "name": "voxly",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "Push-to-talk dictation for Windows and macOS",
   "private": true,
   "scripts": {

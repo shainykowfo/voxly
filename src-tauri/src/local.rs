@@ -549,6 +549,10 @@ fn engine(dir: PathBuf, rx: Receiver<Job>) {
                 last = Instant::now();
             }
             Ok(Job::Transcribe(samples, reply)) => {
+                // текст уже пришёл от Whisper: не задерживаем следующую диктовку
+                if reply.is_closed() {
+                    continue;
+                }
                 if model.is_none() {
                     match load(&dir) {
                         Ok(r) => model = Some(r),

@@ -365,6 +365,7 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let dir = app.path().app_data_dir().expect("app data dir");
             log::init(dir.clone());
+            winutil::stay_quick();
             quiet::init(&dir);
             log::log(&format!("start {}", env!("CARGO_PKG_VERSION")));
             let (settings, old_key) = load_settings(&dir);
